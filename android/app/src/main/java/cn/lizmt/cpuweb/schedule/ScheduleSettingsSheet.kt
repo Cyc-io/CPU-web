@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -232,12 +233,81 @@ fun ScheduleSettingsSheet(activity: MainActivity, readOnly: Boolean, together: B
                 if (listing) AdjustmentListDialog(activity.schedule, adjustments) { listing = false }
             }
 
+            SettingsSection("上课灵动岛（实验性）")
+            CourseIslandSettingsSection(activity)
+
             SettingsSection("应用外观")
             AppearancePicker(activity.appearance)
 
             SettingsSection("更多")
             SettingsNavRow("桌面课表小组件", onClick = onWidgets)
         }
+    }
+}
+
+/** 上课灵动岛（实验性）：开关、课前提前显示时间、说明文案与 30 秒真机预览。 */
+@Composable
+private fun CourseIslandSettingsSection(activity: MainActivity) {
+    val island = activity.island
+    val meta = MaterialTheme.colorScheme.onSurfaceVariant
+    SettingsSwitchRow(
+        title = "开启上课灵动岛",
+        checked = island.enabled,
+        onChange = { checked ->
+            if (checked) {
+                if (activity.hasNotificationPermission()) {
+                    island.setEnabled(true)
+                    CourseIslandScheduler.sync(activity, activity.schedule)
+                } else {
+                    activity.requestNotificationPermission { granted ->
+                        if (granted) {
+                            island.setEnabled(true)
+                            CourseIslandScheduler.sync(activity, activity.schedule)
+                        } else {
+                            activity.toast("需要通知权限才能显示上课灵动岛")
+                        }
+                    }
+                }
+            } else {
+                island.setEnabled(false)
+                CourseIslandScheduler.stopAndCancel(activity)
+            }
+        },
+    )
+    Text("课前提前显示", fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp, bottom = 6.dp))
+    SettingsSegmented(
+        CourseIslandTimeline.LEAD_OPTIONS.map { it.toString() to "$it 分钟" },
+        island.leadMinutes.toString(),
+    ) { value ->
+        val minutes = value.toIntOrNull() ?: return@SettingsSegmented
+        island.setLeadMinutes(minutes)
+        if (island.enabled) CourseIslandScheduler.sync(activity, activity.schedule)
+    }
+    Text(
+        "通过系统媒体通知在状态栏灵动岛与锁屏展示课前倒计时和上课进度，不会申请音频焦点，不会打断听歌。",
+        fontSize = 12.sp,
+        lineHeight = 17.sp,
+        color = meta,
+        modifier = Modifier.padding(top = 8.dp, bottom = 10.dp),
+    )
+    OutlinedButton(
+        onClick = {
+            val launchPreview = {
+                CourseIslandScheduler.startPreview(activity)
+                activity.toast("已启动 30 秒灵动岛预览，请查看状态栏胶囊或锁屏")
+            }
+            if (activity.hasNotificationPermission()) {
+                launchPreview()
+            } else {
+                activity.requestNotificationPermission { granted ->
+                    if (granted) launchPreview()
+                    else activity.toast("需要通知权限才能预览上课灵动岛")
+                }
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text("预览测试 30 秒")
     }
 }
 

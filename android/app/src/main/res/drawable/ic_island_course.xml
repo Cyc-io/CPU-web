@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Pure white transparent-background timetable capsule icon for status bar & OEM islands. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M7,2C6.45,2 6,2.45 6,3V4H5C3.34,4 2,5.34 2,7V18C2,19.66 3.34,21 5,21H19C20.66,21 22,19.66 22,18V7C22,5.34 20.66,4 19,4H18V3C18,2.45 17.55,2 17,2C16.45,2 16,2.45 16,3V4H8V3C8,2.45 7.55,2 7,2ZM5,9H19V18C19,18.55 18.55,19 18,19H6C5.45,19 5,18.55 5,18V9ZM7.5,11.5C7.22,11.5 7,11.72 7,12V13.5C7,13.78 7.22,14 7.5,14H12.5C12.78,14 13,13.78 13,13.5V12C13,11.72 12.78,11.5 12.5,11.5H7.5ZM7.5,15.5C7.22,15.5 7,15.72 7,16V17C7,17.28 7.22,17.5 7.5,17.5H16.5C16.78,17.5 17,17.28 17,17V16C17,15.72 16.78,15.5 16.5,15.5H7.5Z" />
+</vector>
