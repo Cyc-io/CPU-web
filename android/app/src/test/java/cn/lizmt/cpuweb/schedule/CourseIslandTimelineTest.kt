@@ -62,21 +62,21 @@ class CourseIslandTimelineTest {
         assertEquals(CourseIslandPhase.UPCOMING, at15Min.active!!.phase)
         assertEquals(15 * 60_000L, at15Min.active!!.remainingToStartMillis)
         assertEquals(0L, at15Min.active!!.elapsedMillis)
-        assertEquals("15分后上课", CourseIslandTimeline.shortChipText(at15Min.active!!))
-        assertEquals("A101 · 15 分钟后上课 · 08:00", CourseIslandTimeline.formatArtist(at15Min.active!!))
+        assertEquals("15分后", CourseIslandTimeline.shortChipText(at15Min.active!!))
+        assertEquals("还有 15 分钟上课 · A101", CourseIslandTimeline.formatArtist(at15Min.active!!))
         assertEquals("A101" to "15分后", CourseIslandTimeline.coverBadgeLines(at15Min.active!!))
 
         val at30Sec = CourseIslandTimeline.resolve(listOf(math), at("2026-10-12", "07:59", 30), leadMinutes = 15)
         assertEquals(CourseIslandPhase.UPCOMING, at30Sec.active!!.phase)
         assertEquals("即将上课", CourseIslandTimeline.shortChipText(at30Sec.active!!))
-        assertEquals("A101 · 即将上课 · 08:00", CourseIslandTimeline.formatArtist(at30Sec.active!!))
+        assertEquals("即将上课 · A101", CourseIslandTimeline.formatArtist(at30Sec.active!!))
 
         val noRoomActive = CourseIslandTimeline.resolve(listOf(noRoom), at("2026-10-12", "07:45"), leadMinutes = 15).active!!
-        assertEquals("15 分钟后上课 · 08:00", CourseIslandTimeline.formatArtist(noRoomActive))
+        assertEquals("还有 15 分钟上课 · 08:00", CourseIslandTimeline.formatArtist(noRoomActive))
     }
 
     @Test
-    fun duringClassReturnsInClassProgressAndRangeArtist() {
+    fun duringClassReturnsInClassProgressAndRemainingTime() {
         val pharma = entry("药理学", "B203", "2026-10-12", "08:00", "09:40")
         val now = at("2026-10-12", "08:25")
 
@@ -87,8 +87,8 @@ class CourseIslandTimelineTest {
         assertEquals(25 * 60_000L, active.elapsedMillis)
         assertEquals(100 * 60_000L, active.entry.durationMillis)
         assertEquals(at("2026-10-12", "09:40"), active.nextTransitionMillis)
-        assertEquals("上课中", CourseIslandTimeline.shortChipText(active))
-        assertEquals("B203 · 剩 75 分钟 · 09:40 下课", CourseIslandTimeline.formatArtist(active))
+        assertEquals("剩75分", CourseIslandTimeline.shortChipText(active))
+        assertEquals("还剩 75 分钟下课 · B203", CourseIslandTimeline.formatArtist(active))
         assertEquals("B203" to "剩75分", CourseIslandTimeline.coverBadgeLines(active))
         assertNull(decision.nextWakeMillis)
     }
@@ -119,8 +119,8 @@ class CourseIslandTimelineTest {
         val atHandOff = CourseIslandTimeline.resolve(listOf(first, second), at("2026-10-12", "09:40"), leadMinutes = 30)
         assertEquals(second.id, atHandOff.active!!.entry.id)
         assertEquals(CourseIslandPhase.UPCOMING, atHandOff.active!!.phase)
-        assertEquals("20分后上课", CourseIslandTimeline.shortChipText(atHandOff.active!!))
-        assertEquals("A202 · 20 分钟后上课 · 10:00", CourseIslandTimeline.formatArtist(atHandOff.active!!))
+        assertEquals("20分后", CourseIslandTimeline.shortChipText(atHandOff.active!!))
+        assertEquals("还有 20 分钟上课 · A202", CourseIslandTimeline.formatArtist(atHandOff.active!!))
     }
 
     @Test
@@ -150,8 +150,8 @@ class CourseIslandTimelineTest {
         assertEquals(CourseIslandTimeline.PREVIEW_DURATION_MS, preview.durationMillis)
         val previewDecision = CourseIslandTimeline.resolve(listOf(preview), now + 5_000L, leadMinutes = 15)
         assertEquals(CourseIslandPhase.IN_CLASS, previewDecision.active!!.phase)
-        assertEquals("上课中", CourseIslandTimeline.shortChipText(previewDecision.active!!))
-        assertEquals("A101 · 剩余 25 秒 · 预览", CourseIslandTimeline.formatArtist(previewDecision.active!!))
+        assertEquals("剩25秒", CourseIslandTimeline.shortChipText(previewDecision.active!!))
+        assertEquals("还剩 25 秒下课 · A101", CourseIslandTimeline.formatArtist(previewDecision.active!!))
         assertEquals(25_050L, CourseIslandTimeline.nextRefreshDelayMillis(previewDecision.active!!, now + 5_000L))
 
         val math = entry("高等数学", "A101", "2026-10-12", "08:00", "09:40")
