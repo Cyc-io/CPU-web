@@ -160,29 +160,38 @@ object CourseIslandTimeline {
         return if (cleaned.length <= limit) cleaned else cleaned.take(limit - 1) + "…"
     }
 
-    /** Formats the secondary line (`METADATA_KEY_ARTIST`) for pre-class, in-class, ended, or preview. */
+    /** Compact status-bar / island capsule subtitle: short, scannable, and free of redundant prefixes. */
     fun formatArtist(active: CourseIslandActive): String {
-        val room = active.entry.location.trim()
+        val room = active.entry.location.trim().ifEmpty { "待定教室" }
         if (active.entry.isPreview) {
-            return if (room.isNotEmpty()) "上课中 · $room · 30秒预览" else "上课中 · 30秒预览"
+            return "$room · 预览"
         }
         return when (active.phase) {
             CourseIslandPhase.UPCOMING -> {
-                val leadText = if (active.remainingToStartMillis < 60_000L) {
-                    "即将上课"
+                val minutes = ((active.remainingToStartMillis + 59_999L) / 60_000L).coerceAtLeast(1L)
+                if (active.remainingToStartMillis < 60_000L) {
+                    "$room · 即将上课"
                 } else {
-                    val minutes = ((active.remainingToStartMillis + 59_999L) / 60_000L).coerceAtLeast(1L)
-                    "$minutes 分钟后"
+                    "$room · ${minutes}m后"
                 }
-                if (room.isNotEmpty()) "$leadText · $room" else "$leadText · ${active.entry.startText} 上课"
             }
             CourseIslandPhase.IN_CLASS -> {
-                val range = "${active.entry.startText}–${active.entry.endText}"
-                if (room.isNotEmpty()) "上课中 · $room · $range" else "上课中 · $range"
+                "$room · ${active.entry.startText}–${active.entry.endText}"
             }
             CourseIslandPhase.ENDED -> {
-                if (room.isNotEmpty()) "已下课 · $room" else "已下课"
+                "$room · 已下课"
             }
+        }
+    }
+
+    /** Concise album/detail line for expanded lock-screen / notification shade cards. */
+    fun formatDetailLine(active: CourseIslandActive): String {
+        val room = active.entry.location.trim().ifEmpty { "待定教室" }
+        val range = "${active.entry.startText}–${active.entry.endText}"
+        return if (active.entry.isPreview) {
+            "$room · $range · 灵动岛预览"
+        } else {
+            "$room · $range"
         }
     }
 
@@ -190,7 +199,7 @@ object CourseIslandTimeline {
         val endMillis = nowMillis + PREVIEW_DURATION_MS
         return CourseIslandEntry(
             id = "preview|$nowMillis",
-            courseName = "药理学（预览）",
+            courseName = "药理学",
             location = "A101",
             startText = formatClock(nowMillis, zone),
             endText = formatClock(endMillis, zone),
