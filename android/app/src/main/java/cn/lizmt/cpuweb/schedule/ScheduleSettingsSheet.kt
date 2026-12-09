@@ -256,12 +256,12 @@ private fun CourseIslandSettingsSection(activity: MainActivity) {
         onChange = { checked ->
             if (checked) {
                 if (activity.hasNotificationPermission()) {
-                    island.setEnabled(true)
+                    island.updateEnabled(true)
                     CourseIslandScheduler.sync(activity, activity.schedule)
                 } else {
                     activity.requestNotificationPermission { granted ->
                         if (granted) {
-                            island.setEnabled(true)
+                            island.updateEnabled(true)
                             CourseIslandScheduler.sync(activity, activity.schedule)
                         } else {
                             activity.toast("需要通知权限才能显示上课灵动岛")
@@ -269,7 +269,7 @@ private fun CourseIslandSettingsSection(activity: MainActivity) {
                     }
                 }
             } else {
-                island.setEnabled(false)
+                island.updateEnabled(false)
                 CourseIslandScheduler.stopAndCancel(activity)
             }
         },
@@ -280,7 +280,7 @@ private fun CourseIslandSettingsSection(activity: MainActivity) {
         island.leadMinutes.toString(),
     ) { value ->
         val minutes = value.toIntOrNull() ?: return@SettingsSegmented
-        island.setLeadMinutes(minutes)
+        island.updateLeadMinutes(minutes)
         if (island.enabled) CourseIslandScheduler.sync(activity, activity.schedule)
     }
     Text(
