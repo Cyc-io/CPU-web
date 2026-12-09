@@ -322,12 +322,12 @@ class CourseIslandSettings(context: Context) {
     )
         private set
 
-    fun setEnabled(on: Boolean) {
+    fun updateEnabled(on: Boolean) {
         enabled = on
         prefs.edit().putBoolean(KEY_ENABLED, on).apply()
     }
 
-    fun setLeadMinutes(minutes: Int) {
+    fun updateLeadMinutes(minutes: Int) {
         val normalized = CourseIslandTimeline.normalizeLeadMinutes(minutes)
         leadMinutes = normalized
         prefs.edit().putInt(KEY_LEAD_MINUTES, normalized).apply()
