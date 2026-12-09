@@ -62,14 +62,15 @@ class CourseIslandTimelineTest {
         assertEquals(CourseIslandPhase.UPCOMING, at15Min.active!!.phase)
         assertEquals(15 * 60_000L, at15Min.active!!.remainingToStartMillis)
         assertEquals(0L, at15Min.active!!.elapsedMillis)
-        assertEquals("A101 · 15 分钟后", CourseIslandTimeline.formatArtist(at15Min.active!!))
+        assertEquals("15 分钟后 · A101", CourseIslandTimeline.formatArtist(at15Min.active!!))
+        assertEquals("15m" to "A101", CourseIslandTimeline.coverBadgeLines(at15Min.active!!))
 
         val at30Sec = CourseIslandTimeline.resolve(listOf(math), at("2026-10-12", "07:59", 30), leadMinutes = 15)
         assertEquals(CourseIslandPhase.UPCOMING, at30Sec.active!!.phase)
-        assertEquals("A101 · 即将上课", CourseIslandTimeline.formatArtist(at30Sec.active!!))
+        assertEquals("即将上课 · A101", CourseIslandTimeline.formatArtist(at30Sec.active!!))
 
         val noRoomActive = CourseIslandTimeline.resolve(listOf(noRoom), at("2026-10-12", "07:45"), leadMinutes = 15).active!!
-        assertEquals("15 分钟后 · 08:00", CourseIslandTimeline.formatArtist(noRoomActive))
+        assertEquals("15 分钟后 · 08:00 上课", CourseIslandTimeline.formatArtist(noRoomActive))
     }
 
     @Test
@@ -85,6 +86,7 @@ class CourseIslandTimelineTest {
         assertEquals(100 * 60_000L, active.entry.durationMillis)
         assertEquals(at("2026-10-12", "09:40"), active.nextTransitionMillis)
         assertEquals("B203 · 09:40 下课", CourseIslandTimeline.formatArtist(active))
+        assertEquals("B203" to "上课中", CourseIslandTimeline.coverBadgeLines(active))
         assertNull(decision.nextWakeMillis)
     }
 
@@ -116,7 +118,7 @@ class CourseIslandTimelineTest {
         val atHandOff = CourseIslandTimeline.resolve(listOf(first, second), at("2026-10-12", "09:40"), leadMinutes = 30)
         assertEquals(second.id, atHandOff.active!!.entry.id)
         assertEquals(CourseIslandPhase.UPCOMING, atHandOff.active!!.phase)
-        assertEquals("A202 · 20 分钟后", CourseIslandTimeline.formatArtist(atHandOff.active!!))
+        assertEquals("20 分钟后 · A202", CourseIslandTimeline.formatArtist(atHandOff.active!!))
     }
 
     @Test

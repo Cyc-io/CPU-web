@@ -174,14 +174,37 @@ object CourseIslandTimeline {
                     val minutes = ((active.remainingToStartMillis + 59_999L) / 60_000L).coerceAtLeast(1L)
                     "$minutes 分钟后"
                 }
-                if (room.isNotEmpty()) "$room · $leadText" else "$leadText · ${active.entry.startText}"
+                if (room.isNotEmpty()) "$leadText · $room" else "$leadText · ${active.entry.startText} 上课"
             }
             CourseIslandPhase.IN_CLASS -> {
                 if (room.isNotEmpty()) "$room · ${active.entry.endText} 下课" else "${active.entry.endText} 下课"
             }
             CourseIslandPhase.ENDED -> {
-                if (room.isNotEmpty()) "$room · 已下课" else "已下课"
+                if (room.isNotEmpty()) "已下课 · $room" else "已下课"
             }
+        }
+    }
+
+    /** Primary and secondary labels rendered inside the dynamic gradient cover bitmap. */
+    fun coverBadgeLines(active: CourseIslandActive): Pair<String, String> {
+        val room = active.entry.location.trim()
+        return when (active.phase) {
+            CourseIslandPhase.UPCOMING -> {
+                val primary = if (active.remainingToStartMillis < 60_000L) {
+                    "即将"
+                } else {
+                    val minutes = ((active.remainingToStartMillis + 59_999L) / 60_000L).coerceAtLeast(1L)
+                    "${minutes}m"
+                }
+                primary to (if (room.isNotEmpty()) room else "课前")
+            }
+            CourseIslandPhase.IN_CLASS -> {
+                val fallback = active.entry.courseName.trim().take(2).ifEmpty { "上课" }
+                val primary = if (room.isNotEmpty()) room else fallback
+                val secondary = if (active.entry.isPreview) "预览" else "上课中"
+                primary to secondary
+            }
+            CourseIslandPhase.ENDED -> "下课" to room
         }
     }
 
@@ -189,7 +212,7 @@ object CourseIslandTimeline {
         val endMillis = nowMillis + PREVIEW_DURATION_MS
         return CourseIslandEntry(
             id = "preview|$nowMillis",
-            courseName = "药理学",
+            courseName = "药理学（预览）",
             location = "A101",
             startText = formatClock(nowMillis, zone),
             endText = formatClock(endMillis, zone),

@@ -13,7 +13,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.Build
@@ -28,7 +27,6 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.media.app.NotificationCompat as MediaNotificationCompat
-import kotlin.math.abs
 
 /**
  * Foreground service presenting the active or upcoming class as a standard
@@ -42,8 +40,6 @@ class CourseIslandService : Service() {
     private var mediaSession: MediaSessionCompat? = null
     private var currentEntry: CourseIslandEntry? = null
     private var inForeground = false
-    private var cachedArtKey: String? = null
-    private var cachedArtBitmap: Bitmap? = null
 
     private val tickRunnable = Runnable { onTick() }
 
@@ -100,8 +96,6 @@ class CourseIslandService : Service() {
     override fun onDestroy() {
         handler.removeCallbacks(tickRunnable)
         releaseMediaSession()
-        cachedArtKey = null
-        cachedArtBitmap = null
         inForeground = false
         isPreviewActive = false
         isRunning = false
@@ -261,8 +255,7 @@ class CourseIslandService : Service() {
         val title = CourseIslandTimeline.truncateTitle(active.entry.courseName)
         val artist = CourseIslandTimeline.formatArtist(active)
         val durationMs = active.entry.durationMillis
-        val palette = CourseIslandArtwork.paletteFor(active.entry)
-        val coverArt = resolveCoverArt(active, palette)
+        val coverBitmap = buildCoverBitmap(active)
 
         val metadata = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
@@ -270,25 +263,22 @@ class CourseIslandService : Service() {
             .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, title)
             .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, artist)
             .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
-            .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, coverArt)
+            .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, coverBitmap)
             .build()
         session.setMetadata(metadata)
 
-        // Always keep STATE_PLAYING: switching to STATE_PAUSED causes OEM ROMs to collapse the capsule.
+        // Always keep STATE_PLAYING so OEM ROMs keep the capsule alive, while declaring
+        // zero transport actions so the oversized center pause (||) button is hidden.
         val speed = if (active.phase == CourseIslandPhase.IN_CLASS) 1.0f else 0.0f
         val position = if (active.phase == CourseIslandPhase.IN_CLASS) active.elapsedMillis else 0L
         val playbackState = PlaybackStateCompat.Builder()
-            .setActions(
-                PlaybackStateCompat.ACTION_PAUSE or
-                    PlaybackStateCompat.ACTION_STOP or
-                    PlaybackStateCompat.ACTION_PLAY_PAUSE,
-            )
+            .setActions(0L)
             .setState(PlaybackStateCompat.STATE_PLAYING, position, speed, SystemClock.elapsedRealtime())
             .build()
         session.setPlaybackState(playbackState)
         if (!session.isActive) session.isActive = true
 
-        val notification = buildNotification(session, active, title, artist, coverArt, palette.first)
+        val notification = buildNotification(session, active, title, artist, coverBitmap)
         val started = runCatching {
             val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
@@ -304,14 +294,73 @@ class CourseIslandService : Service() {
         }
     }
 
-    private fun resolveCoverArt(active: CourseIslandActive, palette: Pair<Int, Int>): Bitmap {
-        val key = CourseIslandArtwork.cacheKey(active)
-        val existing = cachedArtBitmap
-        if (existing != null && cachedArtKey == key) return existing
-        val rendered = CourseIslandArtwork.render(active, palette)
-        cachedArtKey = key
-        cachedArtBitmap = rendered
-        return rendered
+    /**
+     * Draws a crisp per-course gradient cover bitmap so OEM islands extract rich
+     * tint colors and display the classroom / countdown clearly in the cover slot.
+     */
+    private fun buildCoverBitmap(active: CourseIslandActive): Bitmap {
+        val size = 256
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        val hash = active.entry.courseName.trim().hashCode()
+        val paletteIndex = ((hash % COVER_GRADIENTS.size) + COVER_GRADIENTS.size) % COVER_GRADIENTS.size
+        val (startColor, endColor) = COVER_GRADIENTS[paletteIndex]
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f,
+                0f,
+                size.toFloat(),
+                size.toFloat(),
+                startColor,
+                endColor,
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), bgPaint)
+
+        // Subtle ambient light orbs for depth on glassmorphic OEM cards.
+        val orbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(46, 255, 255, 255)
+        }
+        canvas.drawCircle(size * 0.88f, size * 0.14f, size * 0.42f, orbPaint)
+        orbPaint.color = Color.argb(26, 0, 0, 0)
+        canvas.drawCircle(size * 0.12f, size * 0.90f, size * 0.38f, orbPaint)
+
+        val (primaryText, secondaryText) = CourseIslandTimeline.coverBadgeLines(active)
+        val primaryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = 84f
+        }
+        val maxWidth = size * 0.82f
+        while (primaryPaint.measureText(primaryText) > maxWidth && primaryPaint.textSize > 34f) {
+            primaryPaint.textSize -= 4f
+        }
+
+        val centerX = size / 2f
+        if (secondaryText.isNotEmpty()) {
+            val secondaryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(220, 255, 255, 255)
+                textAlign = Paint.Align.CENTER
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+                textSize = 34f
+            }
+            while (secondaryPaint.measureText(secondaryText) > maxWidth && secondaryPaint.textSize > 22f) {
+                secondaryPaint.textSize -= 2f
+            }
+            val primaryY = size * 0.46f - (primaryPaint.descent() + primaryPaint.ascent()) / 2f
+            val secondaryY = size * 0.74f - (secondaryPaint.descent() + secondaryPaint.ascent()) / 2f
+            canvas.drawText(primaryText, centerX, primaryY, primaryPaint)
+            canvas.drawText(secondaryText, centerX, secondaryY, secondaryPaint)
+        } else {
+            val primaryY = size * 0.50f - (primaryPaint.descent() + primaryPaint.ascent()) / 2f
+            canvas.drawText(primaryText, centerX, primaryY, primaryPaint)
+        }
+
+        return bitmap
     }
 
     private fun buildNotification(
@@ -319,8 +368,7 @@ class CourseIslandService : Service() {
         active: CourseIslandActive,
         title: String,
         artist: String,
-        coverArt: Bitmap,
-        accentColor: Int,
+        coverBitmap: Bitmap,
     ): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             putExtra(MainActivity.EXTRA_OPEN_SCHEDULE, true)
@@ -343,22 +391,13 @@ class CourseIslandService : Service() {
 
         val mediaStyle = MediaNotificationCompat.MediaStyle()
             .setMediaSession(session.sessionToken)
-            .setShowActionsInCompactView(0)
-
-        val subText = when {
-            active.entry.isPreview -> "灵动岛预览"
-            active.phase == CourseIslandPhase.UPCOMING -> "课前提醒"
-            else -> "上课中"
-        }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_island_course)
-            .setLargeIcon(coverArt)
-            .setColor(accentColor)
-            .setColorized(true)
+            .setLargeIcon(coverBitmap)
             .setContentTitle(title)
             .setContentText(artist)
-            .setSubText(subText)
+            .setSubText(if (active.entry.isPreview) "30秒预览" else "上课灵动岛")
             .setContentIntent(contentIntent)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
@@ -390,8 +429,6 @@ class CourseIslandService : Service() {
         handler.removeCallbacks(tickRunnable)
         currentEntry = null
         isPreviewActive = false
-        cachedArtKey = null
-        cachedArtBitmap = null
         releaseMediaSession()
         if (inForeground) {
             runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
@@ -441,6 +478,17 @@ class CourseIslandService : Service() {
     }
 
     companion object {
+        private val COVER_GRADIENTS = listOf(
+            Color.parseColor("#14B8A6") to Color.parseColor("#0F766E"), // Teal (药大拾间)
+            Color.parseColor("#3B82F6") to Color.parseColor("#1D4ED8"), // Ocean Blue
+            Color.parseColor("#6366F1") to Color.parseColor("#4338CA"), // Indigo Violet
+            Color.parseColor("#06B6D4") to Color.parseColor("#0369A1"), // Cyan Sky
+            Color.parseColor("#10B981") to Color.parseColor("#047857"), // Emerald Mint
+            Color.parseColor("#F59E0B") to Color.parseColor("#B45309"), // Warm Amber
+            Color.parseColor("#EC4899") to Color.parseColor("#BE185D"), // Rose Berry
+            Color.parseColor("#8B5CF6") to Color.parseColor("#5B21B6"), // Soft Purple
+        )
+
         private const val CHANNEL_ID = "course_island_media"
         private const val MEDIA_SESSION_TAG = "CourseIslandSession"
         private const val NOTIFICATION_ID = 42001
@@ -494,137 +542,5 @@ class CourseIslandService : Service() {
             val intent = Intent(context, CourseIslandService::class.java).setAction(ACTION_STOP)
             runCatching { context.startService(intent) }
         }
-    }
-}
-
-/**
- * Generates dynamic gradient cover artwork for MediaStyle notifications so
- * Android 13+ / OEM islands automatically extract rich card colors and show
- * the classroom or countdown at a glance.
- */
-private object CourseIslandArtwork {
-    private const val SIZE = 256
-
-    // Curated deep-to-vibrant gradients: first entry matches 药大拾间's signature teal.
-    private val PALETTES = listOf(
-        0xFF0F766E.toInt() to 0xFF14B8A6.toInt(),
-        0xFF1D4ED8.toInt() to 0xFF38BDF8.toInt(),
-        0xFF4338CA.toInt() to 0xFF818CF8.toInt(),
-        0xFF6D28D9.toInt() to 0xFFA78BFA.toInt(),
-        0xFFB45309.toInt() to 0xFFF59E0B.toInt(),
-        0xFFBE123C.toInt() to 0xFFFB7185.toInt(),
-    )
-
-    fun paletteFor(entry: CourseIslandEntry): Pair<Int, Int> {
-        if (entry.isPreview) return PALETTES[0]
-        val index = abs(entry.courseName.hashCode()) % PALETTES.size
-        return PALETTES[index]
-    }
-
-    fun cacheKey(active: CourseIslandActive): String {
-        val minuteBucket = if (active.phase == CourseIslandPhase.UPCOMING && active.entry.location.isBlank()) {
-            ((active.remainingToStartMillis + 59_999L) / 60_000L).toString()
-        } else {
-            "static"
-        }
-        return "${active.entry.id}|${active.phase}|$minuteBucket"
-    }
-
-    fun render(active: CourseIslandActive, palette: Pair<Int, Int>): Bitmap {
-        val bitmap = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val sizeF = SIZE.toFloat()
-
-        // Diagonal gradient backdrop.
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                0f,
-                0f,
-                sizeF,
-                sizeF,
-                palette.first,
-                palette.second,
-                Shader.TileMode.CLAMP,
-            )
-        }
-        canvas.drawRect(0f, 0f, sizeF, sizeF, bgPaint)
-
-        // Subtle translucent glass orbs for depth.
-        val orbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            alpha = 26
-        }
-        canvas.drawCircle(sizeF * 0.86f, sizeF * 0.16f, sizeF * 0.34f, orbPaint)
-        orbPaint.alpha = 18
-        canvas.drawCircle(sizeF * 0.12f, sizeF * 0.90f, sizeF * 0.38f, orbPaint)
-
-        // Top status pill.
-        val badgeText = when {
-            active.entry.isPreview -> "预览"
-            active.phase == CourseIslandPhase.UPCOMING -> "课前"
-            else -> "上课中"
-        }
-        val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 24f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textAlign = Paint.Align.CENTER
-        }
-        val badgeWidth = badgeTextPaint.measureText(badgeText) + 34f
-        val badgeRect = RectF(
-            (sizeF - badgeWidth) / 2f,
-            34f,
-            (sizeF + badgeWidth) / 2f,
-            72f,
-        )
-        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            alpha = 46
-        }
-        canvas.drawRoundRect(badgeRect, 19f, 19f, pillPaint)
-        val badgeBaseline = badgeRect.centerY() - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
-        canvas.drawText(badgeText, sizeF / 2f, badgeBaseline, badgeTextPaint)
-
-        // Center hero text: classroom number when available, otherwise countdown or end clock.
-        val room = active.entry.location.trim()
-        val heroText = when {
-            room.isNotEmpty() -> if (room.length <= 7) room else room.take(6) + "…"
-            active.phase == CourseIslandPhase.UPCOMING -> {
-                val mins = ((active.remainingToStartMillis + 59_999L) / 60_000L).coerceAtLeast(1L)
-                if (active.remainingToStartMillis < 60_000L) "即将" else "${mins}m"
-            }
-            else -> active.entry.endText.ifEmpty { "课中" }
-        }
-        val heroSize = when {
-            heroText.length <= 4 -> 66f
-            heroText.length == 5 -> 54f
-            heroText.length == 6 -> 46f
-            else -> 40f
-        }
-        val heroPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = heroSize
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textAlign = Paint.Align.CENTER
-        }
-        val heroBaseline = sizeF * 0.56f - (heroPaint.descent() + heroPaint.ascent()) / 2f
-        canvas.drawText(heroText, sizeF / 2f, heroBaseline, heroPaint)
-
-        // Bottom subtle clock line.
-        val footerText = when {
-            active.entry.isPreview -> "药大拾间"
-            active.phase == CourseIslandPhase.UPCOMING -> "${active.entry.startText} 上课"
-            else -> "${active.entry.startText}–${active.entry.endText}"
-        }
-        val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            alpha = 215
-            textSize = 24f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-            textAlign = Paint.Align.CENTER
-        }
-        canvas.drawText(footerText, sizeF / 2f, sizeF - 32f, footerPaint)
-
-        return bitmap
     }
 }
