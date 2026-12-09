@@ -1,3 +1,10 @@
 <resources>
     <string name="app_name">药大拾间测试</string>
+    <string name="share_to_agenda">添加到日程</string>
+    <string name="widget_schedule_name">课表</string>
+    <string name="widget_agenda_name">日程</string>
+    <string name="widget_schedule_name_wide">课表（宽版）</string>
+    <string name="widget_schedule_name_today_wide">今日课表（宽版）</string>
+    <string name="widget_schedule_name_today_large">今日课表（大号）</string>
+    <string name="widget_schedule_name_large">课表（大号）</string>
 </resources>
