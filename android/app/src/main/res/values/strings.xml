@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">药大拾间测试</string>
     <string name="widget_schedule_name">课表·临近课程 2×2</string>
     <string name="widget_schedule_name_wide">课表·当前/接下来 4×2</string>
     <string name="widget_schedule_name_today_wide">课表·今日课程 4×2</string>
