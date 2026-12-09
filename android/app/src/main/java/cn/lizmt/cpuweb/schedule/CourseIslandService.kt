@@ -33,14 +33,16 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.media.app.NotificationCompat as MediaNotificationCompat
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Foreground service presenting the active or upcoming class:
  * - On Android 16 (API 36+): uses native Live Updates (ProgressStyle +
- *   shortCriticalText + requestPromotedOngoing) with unified 药大拾间 teal
- *   branding and a single left icon without a redundant right badge.
- * - On Android 15 and below: falls back to MediaStyle with the same single icon.
+ *   shortCriticalText + requestPromotedOngoing) styled after the iOS
+ *   Dynamic Island (compact MM:SS countdown on the capsule, transparent
+ *   two-line teal countdown on the right of the expanded card).
+ * - On Android 15 and below: falls back to MediaStyle with the same countdown.
  *
  * Strictly never requests AudioFocus and never plays any real or silent audio.
  */
@@ -286,7 +288,9 @@ class CourseIslandService : Service() {
         postForegroundNotification(active)
 
         val delayMs = if (useNativeLiveUpdates()) {
-            CourseIslandTimeline.liveUpdateRefreshDelayMillis(active, nowMillis)
+            val rem = remainingMillisOf(active)
+            val mod = rem % 1000L
+            if (mod == 0L) 1000L else mod
         } else {
             CourseIslandTimeline.nextRefreshDelayMillis(active, nowMillis)
         }
@@ -342,11 +346,78 @@ class CourseIslandService : Service() {
         }
     }
 
+    private fun remainingMillisOf(active: CourseIslandActive): Long = when (active.phase) {
+        CourseIslandPhase.UPCOMING -> active.remainingToStartMillis.coerceAtLeast(0L)
+        CourseIslandPhase.IN_CLASS -> (active.entry.durationMillis - active.elapsedMillis).coerceAtLeast(0L)
+        CourseIslandPhase.ENDED -> 0L
+    }
+
+    private fun formatIosCountdown(remainingMillis: Long): String {
+        val totalSeconds = ((remainingMillis + 999L) / 1000L).coerceAtLeast(0L)
+        val minutes = totalSeconds / 60L
+        val seconds = totalSeconds % 60L
+        return String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+
+    /**
+     * Draws an iOS Dynamic Island–style right-aligned two-line teal countdown
+     * ("距下课" / "距上课" + tabular "MM:SS") on a completely transparent canvas
+     * so it blends seamlessly into the system card with no solid box behind it.
+     */
+    private fun buildIosCountdownBitmap(active: CourseIslandActive): Bitmap {
+        val size = 240
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        val night = isNightMode()
+        val labelColor = if (night) IOS_LABEL_TEAL_DARK else IOS_LABEL_TEAL_LIGHT
+        val timerColor = if (night) IOS_TIMER_TEAL_DARK else IOS_TIMER_TEAL_LIGHT
+
+        val statusLabel = when (active.phase) {
+            CourseIslandPhase.UPCOMING -> "距上课"
+            CourseIslandPhase.IN_CLASS -> "距下课"
+            CourseIslandPhase.ENDED -> "已下课"
+        }
+        val timerText = formatIosCountdown(remainingMillisOf(active))
+
+        val rightX = size - 8f
+        val maxWidth = size - 16f
+
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = labelColor
+            textAlign = Paint.Align.RIGHT
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            textSize = 42f
+        }
+
+        val timerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = timerColor
+            textAlign = Paint.Align.RIGHT
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            fontFeatureSettings = "tnum"
+            textSize = 84f
+        }
+        while (timerPaint.measureText(timerText) > maxWidth && timerPaint.textSize > 44f) {
+            timerPaint.textSize -= 2f
+        }
+
+        val labelCenterY = size * 0.34f
+        val timerCenterY = size * 0.66f
+        val labelBaseline = labelCenterY - (labelPaint.descent() + labelPaint.ascent()) / 2f
+        val timerBaseline = timerCenterY - (timerPaint.descent() + timerPaint.ascent()) / 2f
+
+        canvas.drawText(statusLabel, rightX, labelBaseline, labelPaint)
+        canvas.drawText(timerText, rightX, timerBaseline, timerPaint)
+
+        return bitmap
+    }
+
     @RequiresApi(36)
     private fun buildLiveUpdateNotification(active: CourseIslandActive, onlyAlertOnce: Boolean): Notification {
         val rawTitle = CourseIslandTimeline.truncateTitle(active.entry.courseName)
         val rawSubtitle = CourseIslandTimeline.formatArtist(active)
-        val chipText = CourseIslandTimeline.shortChipText(active)
+        val chipText = formatIosCountdown(remainingMillisOf(active))
+        val countdownBitmap = buildIosCountdownBitmap(active)
 
         val styledTitle = styleLiveText(rawTitle, LIGHT_MODE_TITLE_TEAL, bold = true)
         val styledSubtitle = styleLiveText(rawSubtitle, LIGHT_MODE_SUBTITLE_TEAL, bold = false)
@@ -372,10 +443,9 @@ class CourseIslandService : Service() {
             putBoolean("android.requestPromotedOngoing", true)
         }
 
-        // Single left icon only (no right largeIcon badge), and rely on
-        // swipe-to-dismiss via deleteIntent without extra action buttons.
         return Notification.Builder(this, LIVE_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_island_course)
+            .setLargeIcon(countdownBitmap)
             .setColor(BRAND_TEAL_ICON_BG)
             .setContentTitle(styledTitle)
             .setContentText(styledSubtitle)
@@ -401,6 +471,7 @@ class CourseIslandService : Service() {
         val title = CourseIslandTimeline.truncateTitle(active.entry.courseName)
         val artist = CourseIslandTimeline.formatArtist(active)
         val durationMs = active.entry.durationMillis
+        val countdownBitmap = buildIosCountdownBitmap(active)
 
         val metadata = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
@@ -408,6 +479,7 @@ class CourseIslandService : Service() {
             .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, title)
             .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, artist)
             .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
+            .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, countdownBitmap)
             .build()
         session.setMetadata(metadata)
 
@@ -425,6 +497,7 @@ class CourseIslandService : Service() {
 
         return NotificationCompat.Builder(this, LEGACY_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_island_course)
+            .setLargeIcon(countdownBitmap)
             .setColor(BRAND_TEAL_ICON_BG)
             .setContentTitle(title)
             .setContentText(artist)
@@ -572,6 +645,10 @@ class CourseIslandService : Service() {
         private val BRAND_TEAL_ICON_BG = Color.parseColor("#0B786B")
         private val LIGHT_MODE_TITLE_TEAL = Color.parseColor("#14B8A6")
         private val LIGHT_MODE_SUBTITLE_TEAL = Color.parseColor("#45B8AC")
+        private val IOS_LABEL_TEAL_LIGHT = Color.parseColor("#0F8F7F")
+        private val IOS_TIMER_TEAL_LIGHT = Color.parseColor("#0D9488")
+        private val IOS_LABEL_TEAL_DARK = Color.parseColor("#5EEAD4")
+        private val IOS_TIMER_TEAL_DARK = Color.parseColor("#2DD4BF")
 
         private const val LIVE_CHANNEL_ID = "course_island_live_v1"
         private const val LEGACY_CHANNEL_ID = "course_island_media"
