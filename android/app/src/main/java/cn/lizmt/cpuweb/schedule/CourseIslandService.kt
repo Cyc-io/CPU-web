@@ -43,7 +43,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * Foreground service presenting the active or upcoming class:
  * - On Android 16 (API 36+): uses native Live Updates (ProgressStyle +
  *   shortCriticalText + requestPromotedOngoing) with unified 药大拾间 teal
- *   branding, a clean left app-mark icon, and a compact right remaining-time badge.
+ *   branding and a self-contained 3-line teal badge (course + remaining + room).
  * - On Android 15 and below: falls back to MediaStyle with unified teal cover art.
  *
  * Strictly never requests AudioFocus and never plays any real or silent audio.
@@ -387,7 +387,7 @@ class CourseIslandService : Service() {
         // No action buttons: keeps the expanded card compact; swiping the notification
         // fires deleteIntent to dismiss and stop the service cleanly.
         return Notification.Builder(this, LIVE_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_island_course)
+            .setSmallIcon(R.drawable.ic_launcher)
             .setLargeIcon(coverBitmap)
             .setColor(BRAND_TEAL_ICON_BG)
             .setContentTitle(styledTitle)
@@ -439,7 +439,7 @@ class CourseIslandService : Service() {
             .setMediaSession(session.sessionToken)
 
         return NotificationCompat.Builder(this, LEGACY_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_island_course)
+            .setSmallIcon(R.drawable.ic_launcher)
             .setLargeIcon(coverBitmap)
             .setColor(BRAND_TEAL_ICON_BG)
             .setContentTitle(title)
@@ -504,8 +504,8 @@ class CourseIslandService : Service() {
     }
 
     /**
-     * Draws a clean, spacious 2-line 药大拾间 teal badge focused on remaining time
-     * and classroom so the right badge stays uncluttered and readable at a glance.
+     * Draws a clean, restrained 药大拾间 teal badge showing remaining time
+     * and classroom without extra decorative pills, borders, or dots.
      */
     private fun buildCoverBitmap(active: CourseIslandActive): Bitmap {
         val size = 320
@@ -528,11 +528,11 @@ class CourseIslandService : Service() {
 
         val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
-                s * 0.20f,
+                s * 0.22f,
                 s * 0.16f,
-                s * 0.76f,
-                intArrayOf(Color.argb(60, 153, 246, 228), Color.argb(14, 255, 255, 255), Color.TRANSPARENT),
-                floatArrayOf(0f, 0.50f, 1f),
+                s * 0.72f,
+                intArrayOf(Color.argb(46, 153, 246, 228), Color.TRANSPARENT),
+                floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP,
             )
         }
@@ -542,35 +542,104 @@ class CourseIslandService : Service() {
         val centerX = s / 2f
         val maxWidth = s * 0.84f
 
-        val primaryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+        val topPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(225, 255, 255, 255)
             textAlign = Paint.Align.CENTER
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textSize = 74f
-            setShadowLayer(8f, 0f, 3f, Color.argb(48, 0, 0, 0))
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            textSize = 36f
         }
-        fitTextWidth(primaryPaint, badge.primaryLabel, maxWidth, minSize = 36f)
+        fitTextWidth(topPaint, badge.topLabel, maxWidth, minSize = 24f)
+
+        val primaryCenterY = if (badge.bottomLabel.isNotEmpty()) s * 0.52f else s * 0.62f
+        drawHeroCountdown(canvas, badge.primaryLabel, centerX, primaryCenterY, maxWidth = s * 0.82f)
 
         if (badge.bottomLabel.isNotEmpty()) {
             val bottomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(235, 255, 255, 255)
                 textAlign = Paint.Align.CENTER
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                textSize = 42f
-                letterSpacing = 0.03f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+                textSize = 38f
             }
             fitTextWidth(bottomPaint, badge.bottomLabel, maxWidth, minSize = 24f)
 
-            val primaryY = s * 0.41f - (primaryPaint.descent() + primaryPaint.ascent()) / 2f
-            val bottomY = s * 0.72f - (bottomPaint.descent() + bottomPaint.ascent()) / 2f
-            canvas.drawText(badge.primaryLabel, centerX, primaryY, primaryPaint)
+            val topY = s * 0.22f - (topPaint.descent() + topPaint.ascent()) / 2f
+            val bottomY = s * 0.80f - (bottomPaint.descent() + bottomPaint.ascent()) / 2f
+            canvas.drawText(badge.topLabel, centerX, topY, topPaint)
             canvas.drawText(badge.bottomLabel, centerX, bottomY, bottomPaint)
         } else {
-            val primaryY = s * 0.52f - (primaryPaint.descent() + primaryPaint.ascent()) / 2f
-            canvas.drawText(badge.primaryLabel, centerX, primaryY, primaryPaint)
+            val topY = s * 0.28f - (topPaint.descent() + topPaint.ascent()) / 2f
+            canvas.drawText(badge.topLabel, centerX, topY, topPaint)
         }
 
         return bitmap
+    }
+
+    /**
+     * Renders countdown strings like "剩10秒", "剩75分", "15分后" with a large bold
+     * central numeral and baseline-aligned prefix/suffix units.
+     */
+    private fun drawHeroCountdown(
+        canvas: Canvas,
+        label: String,
+        centerX: Float,
+        centerY: Float,
+        maxWidth: Float,
+    ) {
+        val match = HERO_COUNTDOWN_REGEX.matchEntire(label)
+        if (match == null) {
+            val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textAlign = Paint.Align.CENTER
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                textSize = 64f
+            }
+            fitTextWidth(fallbackPaint, label, maxWidth, minSize = 34f)
+            val baselineY = centerY - (fallbackPaint.descent() + fallbackPaint.ascent()) / 2f
+            canvas.drawText(label, centerX, baselineY, fallbackPaint)
+            return
+        }
+
+        val prefix = match.groupValues[1]
+        val digits = match.groupValues[2]
+        val suffix = match.groupValues[3]
+
+        val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.LEFT
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = if (digits.length >= 3) 86f else 104f
+        }
+        val unitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(220, 255, 255, 255)
+            textAlign = Paint.Align.LEFT
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = if (suffix.length >= 2) 32f else 36f
+        }
+
+        val gap = 6f
+        fun totalWidth(): Float {
+            val pw = if (prefix.isNotEmpty()) unitPaint.measureText(prefix) + gap else 0f
+            val nw = numPaint.measureText(digits)
+            val sw = if (suffix.isNotEmpty()) gap + unitPaint.measureText(suffix) else 0f
+            return pw + nw + sw
+        }
+
+        while (totalWidth() > maxWidth && numPaint.textSize > 52f) {
+            numPaint.textSize -= 4f
+            unitPaint.textSize = (unitPaint.textSize - 1.5f).coerceAtLeast(22f)
+        }
+
+        val baselineY = centerY - (numPaint.descent() + numPaint.ascent()) / 2f
+        var cursorX = centerX - totalWidth() / 2f
+        if (prefix.isNotEmpty()) {
+            canvas.drawText(prefix, cursorX, baselineY - 4f, unitPaint)
+            cursorX += unitPaint.measureText(prefix) + gap
+        }
+        canvas.drawText(digits, cursorX, baselineY, numPaint)
+        cursorX += numPaint.measureText(digits) + gap
+        if (suffix.isNotEmpty()) {
+            canvas.drawText(suffix, cursorX, baselineY - 4f, unitPaint)
+        }
     }
 
     private fun fitTextWidth(paint: Paint, text: String, maxWidth: Float, minSize: Float) {
@@ -664,10 +733,10 @@ class CourseIslandService : Service() {
         private val BRAND_TEAL_TOP = Color.parseColor("#17C3B2")
         private val BRAND_TEAL_BRIGHT = Color.parseColor("#14B8A6")
         private val BRAND_TEAL_DEEP = Color.parseColor("#075C52")
-        // Luminance 0.146 (< 0.179 threshold) so Android tints the left 药大拾间 mark pure WHITE instead of black.
         private val BRAND_TEAL_ICON_BG = Color.parseColor("#0B786B")
         private val LIGHT_MODE_TITLE_TEAL = Color.parseColor("#14B8A6")
         private val LIGHT_MODE_SUBTITLE_TEAL = Color.parseColor("#45B8AC")
+        private val HERO_COUNTDOWN_REGEX = Regex("""^(剩?)(\d+)(秒|分后|分)$""")
 
         private const val LIVE_CHANNEL_ID = "course_island_live_v1"
         private const val LEGACY_CHANNEL_ID = "course_island_media"
