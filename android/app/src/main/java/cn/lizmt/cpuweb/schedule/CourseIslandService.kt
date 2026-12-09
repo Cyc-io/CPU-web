@@ -41,10 +41,13 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Foreground service presenting the active or upcoming class:
  * - On Android 16 (API 36+): uses native Live Updates (ProgressStyle +
- *   shortCriticalText + Chronometer countdown + requestPromotedOngoing) with
- *   phase-aware icons on the left (hourglass pre-class, open book in-class)
- *   and the full-color rounded 药大拾间 app icon on the right.
- * - On Android 15 and below: falls back to MediaStyle with the same icons.
+ *   shortCriticalText + requestPromotedOngoing) with phase-aware icons on the
+ *   left (hourglass pre-class, open book in-class), clean course/room text in
+ *   the center, and a transparent right-aligned countdown (`setLargeIcon`) so
+ *   the lock screen (where OEMs show the app icon on the left) never shows
+ *   duplicate app logos or duplicate timers.
+ * - On Android 15 and below: falls back to MediaStyle with the static rounded
+ *   app icon and time-range subtitle.
  *
  * Strictly never requests AudioFocus and never plays any real or silent audio.
  */
@@ -357,9 +360,62 @@ class CourseIslandService : Service() {
     }
 
     /**
+     * Draws a transparent right-aligned two-line teal countdown
+     * ("距下课" / "距上课" + compact tabular timer) so it pairs cleanly with
+     * the system app icon on the lock screen and the hourglass/book icon on
+     * the expanded Live Update card without duplicating timers.
+     */
+    private fun buildRightCountdownBitmap(active: CourseIslandActive): Bitmap {
+        val size = 240
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        val night = isNightMode()
+        val labelColor = if (night) IOS_LABEL_TEAL_DARK else IOS_LABEL_TEAL_LIGHT
+        val timerColor = if (night) IOS_TIMER_TEAL_DARK else IOS_TIMER_TEAL_LIGHT
+
+        val statusLabel = when (active.phase) {
+            CourseIslandPhase.UPCOMING -> "距上课"
+            CourseIslandPhase.IN_CLASS -> "距下课"
+            CourseIslandPhase.ENDED -> "已下课"
+        }
+        val timerText = CourseIslandTimeline.formatHeroTimer(active)
+
+        val rightX = size - 8f
+        val maxWidth = size - 16f
+
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = labelColor
+            textAlign = Paint.Align.RIGHT
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            textSize = 42f
+        }
+
+        val timerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = timerColor
+            textAlign = Paint.Align.RIGHT
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            fontFeatureSettings = "tnum"
+            textSize = 84f
+        }
+        while (timerPaint.measureText(timerText) > maxWidth && timerPaint.textSize > 44f) {
+            timerPaint.textSize -= 2f
+        }
+
+        val labelCenterY = size * 0.34f
+        val timerCenterY = size * 0.66f
+        val labelBaseline = labelCenterY - (labelPaint.descent() + labelPaint.ascent()) / 2f
+        val timerBaseline = timerCenterY - (timerPaint.descent() + timerPaint.ascent()) / 2f
+
+        canvas.drawText(statusLabel, rightX, labelBaseline, labelPaint)
+        canvas.drawText(timerText, rightX, timerBaseline, timerPaint)
+
+        return bitmap
+    }
+
+    /**
      * Loads the full-color launcher icon and clips it into a rounded square
-     * for the right-side notification largeIcon, MediaStyle artwork, and
-     * Xiaomi HyperOS Focus Notification (`miui.focus.pics`).
+     * for MediaStyle fallback artwork and Xiaomi HyperOS Focus Notification (`miui.focus.pics`).
      */
     private fun getOrCreateRoundedLauncherBitmap(): Bitmap? {
         roundedLauncherBitmap?.takeIf { !it.isRecycled }?.let { return it }
@@ -498,7 +554,7 @@ class CourseIslandService : Service() {
         val rawTitle = CourseIslandTimeline.truncateTitle(active.entry.courseName)
         val rawSubtitle = CourseIslandTimeline.formatArtist(active)
         val chipText = CourseIslandTimeline.shortChipText(active)
-        val appBitmap = getOrCreateRoundedLauncherBitmap()
+        val countdownBitmap = buildRightCountdownBitmap(active)
 
         val styledTitle = styleLiveText(rawTitle, LIGHT_MODE_TITLE_TEAL, bold = true)
         val styledSubtitle = styleLiveText(rawSubtitle, LIGHT_MODE_SUBTITLE_TEAL, bold = false)
@@ -528,21 +584,18 @@ class CourseIslandService : Service() {
 
         return Notification.Builder(this, LIVE_CHANNEL_ID)
             .setSmallIcon(smallIconResFor(active.phase))
-            .apply { if (appBitmap != null) setLargeIcon(appBitmap) }
+            .setLargeIcon(countdownBitmap)
             .setColor(BRAND_TEAL_ICON_BG)
             .setContentTitle(styledTitle)
             .setContentText(styledSubtitle)
             .setShortCriticalText(chipText)
-            .setWhen(active.nextTransitionMillis)
-            .setShowWhen(true)
-            .setUsesChronometer(true)
-            .setChronometerCountDown(true)
             .setContentIntent(contentPendingIntent())
             .setDeleteIntent(dismissPendingIntent(active.entry.id, activeNotificationId))
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_PROGRESS)
             .setOnlyAlertOnce(onlyAlertOnce)
             .setOngoing(true)
+            .setShowWhen(false)
             .addExtras(extras)
             .setStyle(progressStyle)
             .build()
@@ -731,6 +784,10 @@ class CourseIslandService : Service() {
         private val BRAND_TEAL_ICON_BG = Color.parseColor("#0B786B")
         private val LIGHT_MODE_TITLE_TEAL = Color.parseColor("#14B8A6")
         private val LIGHT_MODE_SUBTITLE_TEAL = Color.parseColor("#45B8AC")
+        private val IOS_LABEL_TEAL_LIGHT = Color.parseColor("#0F8F7F")
+        private val IOS_TIMER_TEAL_LIGHT = Color.parseColor("#14B8A6")
+        private val IOS_LABEL_TEAL_DARK = Color.parseColor("#5EEAD4")
+        private val IOS_TIMER_TEAL_DARK = Color.parseColor("#2DD4BF")
 
         private const val LIVE_CHANNEL_ID = "course_island_live_v1"
         private const val LEGACY_CHANNEL_ID = "course_island_media"

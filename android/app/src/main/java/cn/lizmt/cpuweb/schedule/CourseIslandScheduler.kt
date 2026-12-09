@@ -190,6 +190,21 @@ object CourseIslandTimeline {
         return minOf(step, distToFinalMinute) + 50L
     }
 
+    /** Compact tabular countdown for the right-aligned transparent timer (never overflows >=100m). */
+    fun formatHeroTimer(active: CourseIslandActive): String {
+        if (active.phase == CourseIslandPhase.ENDED) return "00:00"
+        val remaining = remainingMillisOf(active)
+        if (usesSecondPrecision(active)) {
+            val totalSeconds = ((remaining + 999L) / 1_000L).coerceAtLeast(0L)
+            return String.format(Locale.US, "%02d:%02d", totalSeconds / 60L, totalSeconds % 60L)
+        }
+        val remMinutes = ((remaining + 59_999L) / 60_000L).coerceAtLeast(1L)
+        if (remMinutes < 60L) return "${remMinutes}分"
+        val hours = remMinutes / 60L
+        val mins = remMinutes % 60L
+        return if (mins == 0L) "${hours}小时" else String.format(Locale.US, "%dh%02d", hours, mins)
+    }
+
     /** Short critical text (<= 7 chars) for Android 16 status-bar chips and HyperOS bigIslandArea. */
     fun shortChipText(active: CourseIslandActive): String {
         if (active.phase == CourseIslandPhase.ENDED) return "已下课"

@@ -63,17 +63,20 @@ class CourseIslandTimelineTest {
         assertEquals(15 * 60_000L, at15Min.active!!.remainingToStartMillis)
         assertEquals(0L, at15Min.active!!.elapsedMillis)
         assertEquals("15分后", CourseIslandTimeline.shortChipText(at15Min.active!!))
+        assertEquals("15分", CourseIslandTimeline.formatHeroTimer(at15Min.active!!))
         assertEquals("A101 · 08:00 上课", CourseIslandTimeline.formatArtist(at15Min.active!!))
         assertEquals("还有 15 分钟上课 · A101", CourseIslandTimeline.formatLegacyArtist(at15Min.active!!))
 
         val at30Sec = CourseIslandTimeline.resolve(listOf(math), at("2026-10-12", "07:59", 30), leadMinutes = 15)
         assertEquals(CourseIslandPhase.UPCOMING, at30Sec.active!!.phase)
         assertEquals("00:30", CourseIslandTimeline.shortChipText(at30Sec.active!!))
+        assertEquals("00:30", CourseIslandTimeline.formatHeroTimer(at30Sec.active!!))
         assertEquals("A101 · 08:00 上课", CourseIslandTimeline.formatArtist(at30Sec.active!!))
         assertEquals("即将上课 · A101", CourseIslandTimeline.formatLegacyArtist(at30Sec.active!!))
 
         val noRoomActive = CourseIslandTimeline.resolve(listOf(noRoom), at("2026-10-12", "07:45"), leadMinutes = 15).active!!
         assertEquals("08:00–09:40 上课", CourseIslandTimeline.formatArtist(noRoomActive))
+        assertEquals("15分", CourseIslandTimeline.formatHeroTimer(noRoomActive))
         assertEquals("还有 15 分钟上课 · 08:00", CourseIslandTimeline.formatLegacyArtist(noRoomActive))
     }
 
@@ -91,6 +94,7 @@ class CourseIslandTimelineTest {
         assertEquals(at("2026-10-12", "09:40"), active.nextTransitionMillis)
         // 75 minutes remaining (>= 60m) uses compact h/m format and stays <= 7 chars.
         assertEquals("1h15m", CourseIslandTimeline.shortChipText(active))
+        assertEquals("1h15", CourseIslandTimeline.formatHeroTimer(active))
         assertEquals("B203 · 08:00–09:40", CourseIslandTimeline.formatArtist(active))
         assertEquals("上课中 · B203 · 08:00–09:40", CourseIslandTimeline.formatLegacyArtist(active))
         assertNull(decision.nextWakeMillis)
@@ -98,11 +102,13 @@ class CourseIslandTimelineTest {
         // Long 100-minute class at start never overflows into 6-char "100:00".
         val atStart = CourseIslandTimeline.resolve(listOf(pharma), at("2026-10-12", "08:00"), leadMinutes = 15).active!!
         assertEquals("1h40m", CourseIslandTimeline.shortChipText(atStart))
+        assertEquals("1h40", CourseIslandTimeline.formatHeroTimer(atStart))
         assertEquals(60_050L, CourseIslandTimeline.liveUpdateRefreshDelayMillis(atStart, at("2026-10-12", "08:00")))
 
         // Final 60 seconds switches cleanly to 1s MM:SS cadence.
         val final45Sec = CourseIslandTimeline.resolve(listOf(pharma), at("2026-10-12", "09:39", 15), leadMinutes = 15).active!!
         assertEquals("00:45", CourseIslandTimeline.shortChipText(final45Sec))
+        assertEquals("00:45", CourseIslandTimeline.formatHeroTimer(final45Sec))
         assertEquals("B203 · 08:00–09:40", CourseIslandTimeline.formatArtist(final45Sec))
         assertEquals(1_050L, CourseIslandTimeline.liveUpdateRefreshDelayMillis(final45Sec, at("2026-10-12", "09:39", 15)))
     }
@@ -165,6 +171,7 @@ class CourseIslandTimelineTest {
         val previewDecision = CourseIslandTimeline.resolve(listOf(preview), now + 5_000L, leadMinutes = 15)
         assertEquals(CourseIslandPhase.IN_CLASS, previewDecision.active!!.phase)
         assertEquals("00:25", CourseIslandTimeline.shortChipText(previewDecision.active!!))
+        assertEquals("00:25", CourseIslandTimeline.formatHeroTimer(previewDecision.active!!))
         assertEquals("A101 · 30秒预览", CourseIslandTimeline.formatArtist(previewDecision.active!!))
         assertEquals("上课中 · A101 · 30秒预览", CourseIslandTimeline.formatLegacyArtist(previewDecision.active!!))
         assertEquals(1_050L, CourseIslandTimeline.liveUpdateRefreshDelayMillis(previewDecision.active!!, now + 5_000L))
