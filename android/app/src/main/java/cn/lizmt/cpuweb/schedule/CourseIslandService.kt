@@ -334,12 +334,8 @@ class CourseIslandService : Service() {
             putBoolean("android.requestPromotedOngoing", true)
         }
 
-        val dismissAction = Notification.Action.Builder(
-            Icon.createWithResource(this, R.drawable.ic_island_close),
-            "收起",
-            dismissPendingIntent(),
-        ).build()
-
+        // No action buttons: keeps the expanded card compact; swiping the notification
+        // fires deleteIntent to dismiss and stop the service cleanly.
         return Notification.Builder(this, LIVE_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_island_course)
             .setLargeIcon(coverBitmap)
@@ -355,7 +351,6 @@ class CourseIslandService : Service() {
             .setOngoing(true)
             .setShowWhen(false)
             .addExtras(extras)
-            .addAction(dismissAction)
             .setStyle(progressStyle)
             .build()
     }
@@ -408,13 +403,6 @@ class CourseIslandService : Service() {
             .setOnlyAlertOnce(onlyAlertOnce)
             .setOngoing(true)
             .setShowWhen(false)
-            .addAction(
-                NotificationCompat.Action.Builder(
-                    R.drawable.ic_island_close,
-                    "收起",
-                    dismissPendingIntent(),
-                ).build(),
-            )
             .setStyle(mediaStyle)
             .build()
     }
