@@ -62,15 +62,17 @@ class CourseIslandTimelineTest {
         assertEquals(CourseIslandPhase.UPCOMING, at15Min.active!!.phase)
         assertEquals(15 * 60_000L, at15Min.active!!.remainingToStartMillis)
         assertEquals(0L, at15Min.active!!.elapsedMillis)
-        assertEquals("15 分钟后 · A101", CourseIslandTimeline.formatArtist(at15Min.active!!))
-        assertEquals("15m" to "A101", CourseIslandTimeline.coverBadgeLines(at15Min.active!!))
+        assertEquals("15分后上课", CourseIslandTimeline.shortChipText(at15Min.active!!))
+        assertEquals("A101 · 15 分钟后上课 · 08:00", CourseIslandTimeline.formatArtist(at15Min.active!!))
+        assertEquals("A101" to "15分后", CourseIslandTimeline.coverBadgeLines(at15Min.active!!))
 
         val at30Sec = CourseIslandTimeline.resolve(listOf(math), at("2026-10-12", "07:59", 30), leadMinutes = 15)
         assertEquals(CourseIslandPhase.UPCOMING, at30Sec.active!!.phase)
-        assertEquals("即将上课 · A101", CourseIslandTimeline.formatArtist(at30Sec.active!!))
+        assertEquals("即将上课", CourseIslandTimeline.shortChipText(at30Sec.active!!))
+        assertEquals("A101 · 即将上课 · 08:00", CourseIslandTimeline.formatArtist(at30Sec.active!!))
 
         val noRoomActive = CourseIslandTimeline.resolve(listOf(noRoom), at("2026-10-12", "07:45"), leadMinutes = 15).active!!
-        assertEquals("15 分钟后 · 08:00 上课", CourseIslandTimeline.formatArtist(noRoomActive))
+        assertEquals("15 分钟后上课 · 08:00", CourseIslandTimeline.formatArtist(noRoomActive))
     }
 
     @Test
@@ -85,8 +87,9 @@ class CourseIslandTimelineTest {
         assertEquals(25 * 60_000L, active.elapsedMillis)
         assertEquals(100 * 60_000L, active.entry.durationMillis)
         assertEquals(at("2026-10-12", "09:40"), active.nextTransitionMillis)
-        assertEquals("B203 · 09:40 下课", CourseIslandTimeline.formatArtist(active))
-        assertEquals("B203" to "上课中", CourseIslandTimeline.coverBadgeLines(active))
+        assertEquals("上课中", CourseIslandTimeline.shortChipText(active))
+        assertEquals("B203 · 剩 75 分钟 · 09:40 下课", CourseIslandTimeline.formatArtist(active))
+        assertEquals("B203" to "剩75分", CourseIslandTimeline.coverBadgeLines(active))
         assertNull(decision.nextWakeMillis)
     }
 
@@ -108,17 +111,16 @@ class CourseIslandTimelineTest {
         val first = entry("药理学", "A101", "2026-10-12", "08:00", "09:40")
         val second = entry("有机化学", "A202", "2026-10-12", "10:00", "11:40")
 
-        // At 09:35 second class is already within its 30m lead window, but first class is still in progress.
         val duringFirst = CourseIslandTimeline.resolve(listOf(first, second), at("2026-10-12", "09:35"), leadMinutes = 30)
         assertEquals(first.id, duringFirst.active!!.entry.id)
         assertEquals(CourseIslandPhase.IN_CLASS, duringFirst.active!!.phase)
         assertEquals(at("2026-10-12", "09:40"), duringFirst.nextWakeMillis)
 
-        // At 09:40 first class ends and island immediately transitions to second class countdown.
         val atHandOff = CourseIslandTimeline.resolve(listOf(first, second), at("2026-10-12", "09:40"), leadMinutes = 30)
         assertEquals(second.id, atHandOff.active!!.entry.id)
         assertEquals(CourseIslandPhase.UPCOMING, atHandOff.active!!.phase)
-        assertEquals("20 分钟后 · A202", CourseIslandTimeline.formatArtist(atHandOff.active!!))
+        assertEquals("20分后上课", CourseIslandTimeline.shortChipText(atHandOff.active!!))
+        assertEquals("A202 · 20 分钟后上课 · 10:00", CourseIslandTimeline.formatArtist(atHandOff.active!!))
     }
 
     @Test
@@ -127,12 +129,10 @@ class CourseIslandTimelineTest {
         val second = entry("有机化学", "A202", "2026-10-12", "10:00", "11:40")
         val dismissed = setOf(first.id)
 
-        // Still inside first class at 08:30 -> must NOT reopen first class; alarm armed for second class at 09:30.
         val afterDismiss = CourseIslandTimeline.resolve(listOf(first, second), at("2026-10-12", "08:30"), leadMinutes = 30, dismissedIds = dismissed)
         assertNull(afterDismiss.active)
         assertEquals(at("2026-10-12", "09:30"), afterDismiss.nextWakeMillis)
 
-        // At 09:30 second class enters its lead window and activates normally despite first being dismissed.
         val nextWindow = CourseIslandTimeline.resolve(listOf(first, second), at("2026-10-12", "09:30"), leadMinutes = 30, dismissedIds = dismissed)
         assertNotNull(nextWindow.active)
         assertEquals(second.id, nextWindow.active!!.entry.id)
@@ -150,7 +150,8 @@ class CourseIslandTimelineTest {
         assertEquals(CourseIslandTimeline.PREVIEW_DURATION_MS, preview.durationMillis)
         val previewDecision = CourseIslandTimeline.resolve(listOf(preview), now + 5_000L, leadMinutes = 15)
         assertEquals(CourseIslandPhase.IN_CLASS, previewDecision.active!!.phase)
-        assertEquals("A101 · 30秒预览", CourseIslandTimeline.formatArtist(previewDecision.active!!))
+        assertEquals("上课中", CourseIslandTimeline.shortChipText(previewDecision.active!!))
+        assertEquals("A101 · 剩余 25 秒 · 预览", CourseIslandTimeline.formatArtist(previewDecision.active!!))
         assertEquals(25_050L, CourseIslandTimeline.nextRefreshDelayMillis(previewDecision.active!!, now + 5_000L))
 
         val math = entry("高等数学", "A101", "2026-10-12", "08:00", "09:40")

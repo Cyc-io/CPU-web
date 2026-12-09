@@ -157,7 +157,7 @@ object CourseIslandTimeline {
     /**
      * Refresh cadence for Android 16 Live Updates ProgressStyle: ticks every 1s
      * during the 30s preview and every minute during real classes so the native
-     * progress bar advances smoothly.
+     * progress bar and remaining-time label stay accurate.
      */
     fun liveUpdateRefreshDelayMillis(active: CourseIslandActive, nowMillis: Long): Long = when (active.phase) {
         CourseIslandPhase.UPCOMING -> nextRefreshDelayMillis(active, nowMillis)
@@ -178,19 +178,16 @@ object CourseIslandTimeline {
 
     /** Short critical text (<= 7 chars) for Android 16 status-bar Live Update chips. */
     fun shortChipText(active: CourseIslandActive): String {
-        val room = active.entry.location.trim()
         val raw = when (active.phase) {
             CourseIslandPhase.UPCOMING -> {
                 if (active.remainingToStartMillis < 60_000L) {
                     "即将上课"
                 } else {
                     val minutes = ((active.remainingToStartMillis + 59_999L) / 60_000L).coerceAtLeast(1L)
-                    "${minutes}分后"
+                    "${minutes}分后上课"
                 }
             }
-            CourseIslandPhase.IN_CLASS -> {
-                if (room.isNotEmpty()) room else active.entry.courseName.trim().take(4).ifEmpty { "上课中" }
-            }
+            CourseIslandPhase.IN_CLASS -> "上课中"
             CourseIslandPhase.ENDED -> "已下课"
         }
         return if (raw.length <= 7) raw else raw.take(7)
@@ -204,11 +201,13 @@ object CourseIslandTimeline {
         return if (cleaned.length <= limit) cleaned else cleaned.take(limit - 1) + "…"
     }
 
-    /** Formats a concise secondary line (`METADATA_KEY_ARTIST` / contentText) for pre-class, in-class, ended, or preview. */
+    /** Formats a clean secondary line (`contentText` / `METADATA_KEY_ARTIST`) modeled after iOS/HarmonyOS islands. */
     fun formatArtist(active: CourseIslandActive): String {
         val room = active.entry.location.trim()
+        val remainingClassMs = (active.entry.durationMillis - active.elapsedMillis).coerceAtLeast(0L)
         if (active.entry.isPreview) {
-            return if (room.isNotEmpty()) "$room · 30秒预览" else "30秒预览"
+            val seconds = ((remainingClassMs + 999L) / 1_000L).coerceAtLeast(1L)
+            return if (room.isNotEmpty()) "$room · 剩余 ${seconds} 秒 · 预览" else "剩余 ${seconds} 秒 · 预览"
         }
         return when (active.phase) {
             CourseIslandPhase.UPCOMING -> {
@@ -216,12 +215,13 @@ object CourseIslandTimeline {
                     "即将上课"
                 } else {
                     val minutes = ((active.remainingToStartMillis + 59_999L) / 60_000L).coerceAtLeast(1L)
-                    "$minutes 分钟后"
+                    "${minutes} 分钟后上课"
                 }
-                if (room.isNotEmpty()) "$leadText · $room" else "$leadText · ${active.entry.startText} 上课"
+                if (room.isNotEmpty()) "$room · $leadText · ${active.entry.startText}" else "$leadText · ${active.entry.startText}"
             }
             CourseIslandPhase.IN_CLASS -> {
-                if (room.isNotEmpty()) "$room · ${active.entry.endText} 下课" else "${active.entry.endText} 下课"
+                val remMinutes = ((remainingClassMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+                if (room.isNotEmpty()) "$room · 剩 ${remMinutes} 分钟 · ${active.entry.endText} 下课" else "剩 ${remMinutes} 分钟 · ${active.entry.endText} 下课"
             }
             CourseIslandPhase.ENDED -> {
                 if (room.isNotEmpty()) "已下课 · $room" else "已下课"
@@ -229,23 +229,30 @@ object CourseIslandTimeline {
         }
     }
 
-    /** Primary and secondary labels rendered inside the dynamic gradient cover bitmap. */
+    /** Primary and secondary labels rendered inside the unified-color badge bitmap. */
     fun coverBadgeLines(active: CourseIslandActive): Pair<String, String> {
         val room = active.entry.location.trim()
+        val remainingClassMs = (active.entry.durationMillis - active.elapsedMillis).coerceAtLeast(0L)
         return when (active.phase) {
             CourseIslandPhase.UPCOMING -> {
-                val primary = if (active.remainingToStartMillis < 60_000L) {
+                val countdown = if (active.remainingToStartMillis < 60_000L) {
                     "即将"
                 } else {
                     val minutes = ((active.remainingToStartMillis + 59_999L) / 60_000L).coerceAtLeast(1L)
-                    "${minutes}m"
+                    "${minutes}分后"
                 }
-                primary to (if (room.isNotEmpty()) room else "课前")
+                if (room.isNotEmpty()) room to countdown else countdown to "课前"
             }
             CourseIslandPhase.IN_CLASS -> {
                 val fallback = active.entry.courseName.trim().take(2).ifEmpty { "上课" }
                 val primary = if (room.isNotEmpty()) room else fallback
-                val secondary = if (active.entry.isPreview) "预览" else "上课中"
+                val secondary = if (active.entry.isPreview) {
+                    val seconds = ((remainingClassMs + 999L) / 1_000L).coerceAtLeast(1L)
+                    "剩${seconds}秒"
+                } else {
+                    val remMinutes = ((remainingClassMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+                    "剩${remMinutes}分"
+                }
                 primary to secondary
             }
             CourseIslandPhase.ENDED -> "下课" to room
