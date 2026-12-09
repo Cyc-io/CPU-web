@@ -331,7 +331,7 @@ private fun BackgroundChoice(activity: MainActivity) {
     var dark by rememberSaveable { mutableStateOf(style.appearanceDark) }
     var framing by remember { mutableStateOf<Boolean?>(null) }
     // A photo just picked: frame it now.
-    androidx.compose.runtime.LaunchedEffect(activity.backgroundToFrame) {
+    LaunchedEffect(activity.backgroundToFrame) {
         activity.backgroundToFrame?.let {
             dark = it
             framing = it
@@ -362,9 +362,9 @@ private fun BackgroundChoice(activity: MainActivity) {
     }
     if (own != null) SettingsNavRow("调整范围", if ((if (dark) style.darkCrop else style.lightCrop) == null) "整张" else "已裁剪") { framing = dark }
     framing?.let { which ->
-        val original = androidx.compose.runtime.remember(which) { style.originalBackground(which) }
+        val original = remember(which) { style.originalBackground(which) }
         if (original == null) {
-            androidx.compose.runtime.LaunchedEffect(which) { framing = null }
+            LaunchedEffect(which) { framing = null }
         } else {
             BackgroundCropEditor(original, if (which) style.darkCrop else style.lightCrop,
                 onDone = { crop ->
