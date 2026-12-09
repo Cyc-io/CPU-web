@@ -21,7 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -250,7 +249,7 @@ fun ScheduleSettingsSheet(activity: MainActivity, readOnly: Boolean, together: B
     }
 }
 
-/** 上课灵动岛（实验性）：开关、课前提前显示时间、Android 16 实况权限引导与 30 秒真机预览。 */
+/** 上课灵动岛（实验性）：开关、课前提前显示时间与 Android 16 实况权限引导。 */
 @Composable
 private fun CourseIslandSettingsSection(activity: MainActivity) {
     val island = activity.island
@@ -306,14 +305,14 @@ private fun CourseIslandSettingsSection(activity: MainActivity) {
     }
     Text(
         if (nativeLive) {
-            "当前系统已启用 Android 16 原生实况通知，收起态直接显示教室号或倒计时，不再伪装为媒体播放器。"
+            "适配 Android 16 及以上原生实况通知（OPPO / 一加、vivo、荣耀等，部分系统需厂商白名单），在状态栏胶囊和锁屏展示课前与上课倒计时。"
         } else {
-            "通过系统媒体通知在状态栏灵动岛与锁屏展示课前倒计时和上课进度，不会申请音频焦点，不会打断听歌。"
+            "适配 Android 8.0–15 兼容模式，通过系统媒体通知在锁屏与通知栏展示课前倒计时和上课进度（不申请音频焦点，不打断听歌）；升级至 Android 16 可启用原生实况通知。"
         },
         fontSize = 12.sp,
         lineHeight = 17.sp,
         color = meta,
-        modifier = Modifier.padding(top = 8.dp, bottom = 10.dp),
+        modifier = Modifier.padding(top = 8.dp, bottom = if (nativeLive) 6.dp else 0.dp),
     )
     if (nativeLive) {
         SettingsNavRow(
@@ -323,26 +322,6 @@ private fun CourseIslandSettingsSection(activity: MainActivity) {
         ) {
             CourseIslandScheduler.openPromotedNotificationSettings(activity)
         }
-        Spacer(Modifier.height(6.dp))
-    }
-    OutlinedButton(
-        onClick = {
-            val launchPreview = {
-                CourseIslandScheduler.startPreview(activity)
-                activity.toast("已启动 30 秒灵动岛预览，请查看状态栏胶囊或锁屏")
-            }
-            if (activity.hasNotificationPermission()) {
-                launchPreview()
-            } else {
-                activity.requestNotificationPermission { granted ->
-                    if (granted) launchPreview()
-                    else activity.toast("需要通知权限才能预览上课灵动岛")
-                }
-            }
-        },
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Text("预览测试 30 秒")
     }
 }
 
