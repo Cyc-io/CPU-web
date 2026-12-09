@@ -25,10 +25,6 @@ import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
-import android.text.SpannableString
-import android.text.Spanned
-import android.text.style.ForegroundColorSpan
-import android.text.style.StyleSpan
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -40,7 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * Foreground service presenting the active or upcoming class:
  * - On Android 16 (API 36+): uses native Live Updates (ProgressStyle +
  *   shortCriticalText + requestPromotedOngoing) with unified 药大拾间 teal
- *   branding and explicit high-contrast typography for dark OEM fluid-cloud cards.
+ *   branding and a self-contained 3-line teal badge (course + remaining + room).
  * - On Android 15 and below: falls back to MediaStyle with unified teal cover art.
  *
  * Strictly never requests AudioFocus and never plays any real or silent audio.
@@ -312,20 +308,10 @@ class CourseIslandService : Service() {
 
     @RequiresApi(36)
     private fun buildLiveUpdateNotification(active: CourseIslandActive, onlyAlertOnce: Boolean): Notification {
-        val rawTitle = CourseIslandTimeline.truncateTitle(active.entry.courseName)
-        val rawSubtitle = CourseIslandTimeline.formatArtist(active)
+        val title = CourseIslandTimeline.truncateTitle(active.entry.courseName)
+        val subtitle = CourseIslandTimeline.formatArtist(active)
         val chipText = CourseIslandTimeline.shortChipText(active)
         val coverBitmap = buildCoverBitmap(active)
-
-        // ColorOS 16 Fluid Cloud always renders a dark frosted card even in Light Mode,
-        // where unstyled text can inherit black. Styling text explicitly keeps it crisp.
-        val styledTitle = SpannableString(rawTitle).apply {
-            setSpan(ForegroundColorSpan(Color.WHITE), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
-        val styledSubtitle = SpannableString(rawSubtitle).apply {
-            setSpan(ForegroundColorSpan(Color.parseColor("#D6EFEA")), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
 
         val progressMax = 1000
         val progressValue = when (active.phase) {
@@ -358,8 +344,8 @@ class CourseIslandService : Service() {
             .setSmallIcon(R.drawable.ic_island_course)
             .setLargeIcon(coverBitmap)
             .setColor(BRAND_TEAL)
-            .setContentTitle(styledTitle)
-            .setContentText(styledSubtitle)
+            .setContentTitle(title)
+            .setContentText(subtitle)
             .setShortCriticalText(chipText)
             .setContentIntent(contentPendingIntent())
             .setDeleteIntent(dismissPendingIntent())
@@ -475,8 +461,9 @@ class CourseIslandService : Service() {
     }
 
     /**
-     * Draws a clean unified 药大拾间 teal gradient badge showing classroom and
-     * remaining/upcoming time.
+     * Draws a crisp 3-line unified 药大拾间 teal badge (course short name +
+     * remaining time + classroom) so all essential info is legible at a glance
+     * even when an OEM renders system notification text dark in Light Mode.
      */
     private fun buildCoverBitmap(active: CourseIslandActive): Bitmap {
         val size = 256
@@ -503,39 +490,55 @@ class CourseIslandService : Service() {
         orbPaint.color = Color.argb(28, 0, 0, 0)
         canvas.drawCircle(size * 0.12f, size * 0.90f, size * 0.38f, orbPaint)
 
-        val (primaryText, secondaryText) = CourseIslandTimeline.coverBadgeLines(active)
+        val badge = CourseIslandTimeline.coverBadge(active)
+        val maxWidth = size * 0.86f
+        val centerX = size / 2f
+
+        val topPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(225, 255, 255, 255)
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            textSize = 36f
+        }
+        fitTextWidth(topPaint, badge.topLabel, maxWidth, minSize = 24f)
+
         val primaryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textAlign = Paint.Align.CENTER
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textSize = 80f
+            textSize = 68f
         }
-        val maxWidth = size * 0.82f
-        while (primaryPaint.measureText(primaryText) > maxWidth && primaryPaint.textSize > 34f) {
-            primaryPaint.textSize -= 4f
-        }
+        fitTextWidth(primaryPaint, badge.primaryLabel, maxWidth, minSize = 34f)
 
-        val centerX = size / 2f
-        if (secondaryText.isNotEmpty()) {
-            val secondaryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(235, 255, 255, 255)
+        if (badge.bottomLabel.isNotEmpty()) {
+            val bottomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(240, 255, 255, 255)
                 textAlign = Paint.Align.CENTER
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-                textSize = 36f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                textSize = 40f
             }
-            while (secondaryPaint.measureText(secondaryText) > maxWidth && secondaryPaint.textSize > 22f) {
-                secondaryPaint.textSize -= 2f
-            }
-            val primaryY = size * 0.44f - (primaryPaint.descent() + primaryPaint.ascent()) / 2f
-            val secondaryY = size * 0.74f - (secondaryPaint.descent() + secondaryPaint.ascent()) / 2f
-            canvas.drawText(primaryText, centerX, primaryY, primaryPaint)
-            canvas.drawText(secondaryText, centerX, secondaryY, secondaryPaint)
+            fitTextWidth(bottomPaint, badge.bottomLabel, maxWidth, minSize = 24f)
+
+            val topY = size * 0.21f - (topPaint.descent() + topPaint.ascent()) / 2f
+            val primaryY = size * 0.51f - (primaryPaint.descent() + primaryPaint.ascent()) / 2f
+            val bottomY = size * 0.80f - (bottomPaint.descent() + bottomPaint.ascent()) / 2f
+            canvas.drawText(badge.topLabel, centerX, topY, topPaint)
+            canvas.drawText(badge.primaryLabel, centerX, primaryY, primaryPaint)
+            canvas.drawText(badge.bottomLabel, centerX, bottomY, bottomPaint)
         } else {
-            val primaryY = size * 0.50f - (primaryPaint.descent() + primaryPaint.ascent()) / 2f
-            canvas.drawText(primaryText, centerX, primaryY, primaryPaint)
+            val topY = size * 0.28f - (topPaint.descent() + topPaint.ascent()) / 2f
+            val primaryY = size * 0.62f - (primaryPaint.descent() + primaryPaint.ascent()) / 2f
+            canvas.drawText(badge.topLabel, centerX, topY, topPaint)
+            canvas.drawText(badge.primaryLabel, centerX, primaryY, primaryPaint)
         }
 
         return bitmap
+    }
+
+    private fun fitTextWidth(paint: Paint, text: String, maxWidth: Float, minSize: Float) {
+        while (paint.measureText(text) > maxWidth && paint.textSize > minSize) {
+            paint.textSize -= 2f
+        }
     }
 
     private fun handleManualDismiss() {

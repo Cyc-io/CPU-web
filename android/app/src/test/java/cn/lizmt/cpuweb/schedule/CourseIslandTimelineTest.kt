@@ -64,7 +64,10 @@ class CourseIslandTimelineTest {
         assertEquals(0L, at15Min.active!!.elapsedMillis)
         assertEquals("15分后", CourseIslandTimeline.shortChipText(at15Min.active!!))
         assertEquals("还有 15 分钟上课 · A101", CourseIslandTimeline.formatArtist(at15Min.active!!))
-        assertEquals("A101" to "15分后", CourseIslandTimeline.coverBadgeLines(at15Min.active!!))
+        assertEquals(
+            CourseIslandBadge("高等数学", "15分后", "A101"),
+            CourseIslandTimeline.coverBadge(at15Min.active!!),
+        )
 
         val at30Sec = CourseIslandTimeline.resolve(listOf(math), at("2026-10-12", "07:59", 30), leadMinutes = 15)
         assertEquals(CourseIslandPhase.UPCOMING, at30Sec.active!!.phase)
@@ -73,6 +76,10 @@ class CourseIslandTimelineTest {
 
         val noRoomActive = CourseIslandTimeline.resolve(listOf(noRoom), at("2026-10-12", "07:45"), leadMinutes = 15).active!!
         assertEquals("还有 15 分钟上课 · 08:00", CourseIslandTimeline.formatArtist(noRoomActive))
+        assertEquals(
+            CourseIslandBadge("大学英语", "15分后", "08:00上课"),
+            CourseIslandTimeline.coverBadge(noRoomActive),
+        )
     }
 
     @Test
@@ -89,7 +96,10 @@ class CourseIslandTimelineTest {
         assertEquals(at("2026-10-12", "09:40"), active.nextTransitionMillis)
         assertEquals("剩75分", CourseIslandTimeline.shortChipText(active))
         assertEquals("还剩 75 分钟下课 · B203", CourseIslandTimeline.formatArtist(active))
-        assertEquals("B203" to "剩75分", CourseIslandTimeline.coverBadgeLines(active))
+        assertEquals(
+            CourseIslandBadge("药理学", "剩75分", "B203"),
+            CourseIslandTimeline.coverBadge(active),
+        )
         assertNull(decision.nextWakeMillis)
     }
 
@@ -152,6 +162,10 @@ class CourseIslandTimelineTest {
         assertEquals(CourseIslandPhase.IN_CLASS, previewDecision.active!!.phase)
         assertEquals("剩25秒", CourseIslandTimeline.shortChipText(previewDecision.active!!))
         assertEquals("还剩 25 秒下课 · A101", CourseIslandTimeline.formatArtist(previewDecision.active!!))
+        assertEquals(
+            CourseIslandBadge("药理学", "剩25秒", "A101"),
+            CourseIslandTimeline.coverBadge(previewDecision.active!!),
+        )
         assertEquals(25_050L, CourseIslandTimeline.nextRefreshDelayMillis(previewDecision.active!!, now + 5_000L))
 
         val math = entry("高等数学", "A101", "2026-10-12", "08:00", "09:40")

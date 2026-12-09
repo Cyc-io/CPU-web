@@ -55,6 +55,13 @@ data class CourseIslandDecision(
     val nextWakeMillis: Long?,
 )
 
+/** Three-line badge content rendered inside the unified 药大拾间 teal cover bitmap. */
+data class CourseIslandBadge(
+    val topLabel: String,
+    val primaryLabel: String,
+    val bottomLabel: String,
+)
+
 /**
  * Pure Kotlin timeline calculator for 上课实况 so every state transition
  * (课前 / 上课中 / 已下课 / 手动关闭防重拉) can be verified in fast unit tests.
@@ -238,8 +245,13 @@ object CourseIslandTimeline {
         }
     }
 
-    /** Primary and secondary labels rendered inside the unified 药大拾间 teal badge bitmap. */
-    fun coverBadgeLines(active: CourseIslandActive): Pair<String, String> {
+    /**
+     * Three-line self-contained badge content (course short name + remaining time + room)
+     * rendered inside the unified 药大拾间 teal cover bitmap so all key info stays
+     * crystal-clear even on OEM light-mode dark-card contrast bugs.
+     */
+    fun coverBadge(active: CourseIslandActive): CourseIslandBadge {
+        val shortCourse = truncateTitle(active.entry.courseName, maxChars = 4)
         val room = active.entry.location.trim()
         val remainingClassMs = (active.entry.durationMillis - active.elapsedMillis).coerceAtLeast(0L)
         return when (active.phase) {
@@ -250,7 +262,12 @@ object CourseIslandTimeline {
                     val minutes = ((active.remainingToStartMillis + 59_999L) / 60_000L).coerceAtLeast(1L)
                     "${minutes}分后"
                 }
-                if (room.isNotEmpty()) room to countdown else countdown to "上课"
+                val bottom = room.ifEmpty { "${active.entry.startText}上课" }
+                CourseIslandBadge(
+                    topLabel = shortCourse,
+                    primaryLabel = countdown,
+                    bottomLabel = bottom,
+                )
             }
             CourseIslandPhase.IN_CLASS -> {
                 val remLabel = if (active.entry.isPreview) {
@@ -260,9 +277,18 @@ object CourseIslandTimeline {
                     val remMinutes = ((remainingClassMs + 59_999L) / 60_000L).coerceAtLeast(1L)
                     "剩${remMinutes}分"
                 }
-                if (room.isNotEmpty()) room to remLabel else remLabel to "下课"
+                val bottom = room.ifEmpty { "${active.entry.endText}下课" }
+                CourseIslandBadge(
+                    topLabel = shortCourse,
+                    primaryLabel = remLabel,
+                    bottomLabel = bottom,
+                )
             }
-            CourseIslandPhase.ENDED -> "下课" to room
+            CourseIslandPhase.ENDED -> CourseIslandBadge(
+                topLabel = shortCourse,
+                primaryLabel = "已下课",
+                bottomLabel = room,
+            )
         }
     }
 
