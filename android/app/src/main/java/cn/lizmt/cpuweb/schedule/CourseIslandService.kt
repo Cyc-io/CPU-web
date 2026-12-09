@@ -13,9 +13,6 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.RectF
-import android.graphics.Typeface
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
@@ -41,8 +38,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * Foreground service presenting the active or upcoming class:
  * - On Android 16 (API 36+): uses native Live Updates (ProgressStyle +
  *   shortCriticalText + requestPromotedOngoing) with unified 药大拾间 teal
- *   branding and a rounded app-icon badge.
- * - On Android 15 and below: falls back to MediaStyle with a rounded app-icon badge.
+ *   branding and a single left icon without a duplicate right largeIcon.
+ * - On Android 15 and below: falls back to MediaStyle with a single left icon.
  *
  * Strictly never requests AudioFocus and never plays any real or silent audio.
  */
@@ -55,7 +52,6 @@ class CourseIslandService : Service() {
     private var pendingCancelNotificationId: Int? = null
     private var pendingFreshAlert = true
     private var trackerDotBitmap: Bitmap? = null
-    private var roundedLauncherBitmap: Bitmap? = null
 
     private val tickRunnable = Runnable { onTick() }
 
@@ -124,8 +120,6 @@ class CourseIslandService : Service() {
         releaseMediaSession()
         trackerDotBitmap?.recycle()
         trackerDotBitmap = null
-        roundedLauncherBitmap?.recycle()
-        roundedLauncherBitmap = null
         inForeground = false
         isPreviewActive = false
         isRunning = false
@@ -377,7 +371,8 @@ class CourseIslandService : Service() {
             putBoolean("android.requestPromotedOngoing", true)
         }
 
-        val builder = Notification.Builder(this, LIVE_CHANNEL_ID)
+        // Omit largeIcon so the card keeps a single left icon without a duplicate badge on the right.
+        return Notification.Builder(this, LIVE_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_island_course)
             .setColor(BRAND_TEAL_ICON_BG)
             .setContentTitle(styledTitle)
@@ -392,12 +387,7 @@ class CourseIslandService : Service() {
             .setShowWhen(false)
             .addExtras(extras)
             .setStyle(progressStyle)
-
-        getOrCreateRoundedLauncherBitmap()?.let { iconBitmap ->
-            builder.setLargeIcon(iconBitmap)
-        }
-
-        return builder.build()
+            .build()
     }
 
     private fun buildLegacyMediaNotification(active: CourseIslandActive, onlyAlertOnce: Boolean): Notification? {
@@ -409,18 +399,15 @@ class CourseIslandService : Service() {
         val title = CourseIslandTimeline.truncateTitle(active.entry.courseName)
         val artist = CourseIslandTimeline.formatArtist(active)
         val durationMs = active.entry.durationMillis
-        val iconBitmap = getOrCreateRoundedLauncherBitmap()
 
-        val metadataBuilder = MediaMetadataCompat.Builder()
+        val metadata = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
             .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, title)
             .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, artist)
             .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
-        if (iconBitmap != null) {
-            metadataBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, iconBitmap)
-        }
-        session.setMetadata(metadataBuilder.build())
+            .build()
+        session.setMetadata(metadata)
 
         val speed = if (active.phase == CourseIslandPhase.IN_CLASS) 1.0f else 0.0f
         val position = if (active.phase == CourseIslandPhase.IN_CLASS) active.elapsedMillis else 0L
@@ -434,7 +421,7 @@ class CourseIslandService : Service() {
         val mediaStyle = MediaNotificationCompat.MediaStyle()
             .setMediaSession(session.sessionToken)
 
-        val builder = NotificationCompat.Builder(this, LEGACY_CHANNEL_ID)
+        return NotificationCompat.Builder(this, LEGACY_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_island_course)
             .setColor(BRAND_TEAL_ICON_BG)
             .setContentTitle(title)
@@ -449,12 +436,7 @@ class CourseIslandService : Service() {
             .setOngoing(true)
             .setShowWhen(false)
             .setStyle(mediaStyle)
-
-        if (iconBitmap != null) {
-            builder.setLargeIcon(iconBitmap)
-        }
-
-        return builder.build()
+            .build()
     }
 
     private fun contentPendingIntent(): PendingIntent {
@@ -501,35 +483,6 @@ class CourseIslandService : Service() {
         canvas.drawCircle(cx, cy, size * 0.28f, corePaint)
         trackerDotBitmap = bitmap
         return bitmap
-    }
-
-    /**
-     * Loads the app launcher icon and clips it into a rounded square so it
-     * matches the launcher icon cleanly without a custom text badge on the right.
-     */
-    private fun getOrCreateRoundedLauncherBitmap(): Bitmap? {
-        roundedLauncherBitmap?.takeIf { !it.isRecycled }?.let { return it }
-        val drawable = runCatching {
-            ContextCompat.getDrawable(this, R.mipmap.ic_launcher) ?: packageManager.getApplicationIcon(applicationInfo)
-        }.getOrNull() ?: return null
-
-        val size = 256
-        val rawBitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val rawCanvas = Canvas(rawBitmap)
-        drawable.setBounds(0, 0, size, size)
-        drawable.draw(rawCanvas)
-
-        val clipped = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(clipped)
-        val clipPath = Path().apply {
-            addRoundRect(RectF(0f, 0f, size.toFloat(), size.toFloat()), 56f, 56f, Path.Direction.CW)
-        }
-        canvas.clipPath(clipPath)
-        canvas.drawBitmap(rawBitmap, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG))
-        if (!rawBitmap.isRecycled) rawBitmap.recycle()
-
-        roundedLauncherBitmap = clipped
-        return clipped
     }
 
     private fun handleManualDismiss() {
