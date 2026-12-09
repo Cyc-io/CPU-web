@@ -1,10 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <!-- Pure white transparent-background timetable capsule icon for status bar & OEM islands. -->
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M7,2C6.45,2 6,2.45 6,3V4H5C3.34,4 2,5.34 2,7V18C2,19.66 3.34,21 5,21H19C20.66,21 22,19.66 22,18V7C22,5.34 20.66,4 19,4H18V3C18,2.45 17.55,2 17,2C16.45,2 16,2.45 16,3V4H8V3C8,2.45 7.55,2 7,2ZM5,9H19V18C19,18.55 18.55,19 18,19H6C5.45,19 5,18.55 5,18V9ZM7.5,11.5C7.22,11.5 7,11.72 7,12V13.5C7,13.78 7.22,14 7.5,14H12.5C12.78,14 13,13.78 13,13.5V12C13,11.72 12.78,11.5 12.5,11.5H7.5ZM7.5,15.5C7.22,15.5 7,15.72 7,16V17C7,17.28 7.22,17.5 7.5,17.5H16.5C16.78,17.5 17,17.28 17,17V16C17,15.72 16.78,15.5 16.5,15.5H7.5Z" />
+    android:viewportWidth="54"
+    android:viewportHeight="54">
+    <!-- Monochrome 药大拾间 mark (bars + tick traced from ic_launcher_foreground)
+         for notification smallIcon & status-bar / Fluid Cloud badge. -->
+    <group
+        android:translateX="-32.75"
+        android:translateY="-27.625">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M39.2,38.75 L68.55,38.75 A1.2,1.2 0 0 1 69.75,39.95 L69.75,42.05 A1.2,1.2 0 0 1 68.55,43.25 L39.2,43.25 A1.2,1.2 0 0 1 38,42.05 L38,39.95 A1.2,1.2 0 0 1 39.2,38.75 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M39.2,49.5 L68.55,49.5 A1.2,1.2 0 0 1 69.75,50.7 L69.75,52.8 A1.2,1.2 0 0 1 68.55,54 L39.2,54 A1.2,1.2 0 0 1 38,52.8 L38,50.7 A1.2,1.2 0 0 1 39.2,49.5 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M39.2,60.25 L56.3,60.25 A1.2,1.2 0 0 1 57.5,61.45 L57.5,63.8 A1.2,1.2 0 0 1 56.3,65 L39.2,65 A1.2,1.2 0 0 1 38,63.8 L38,61.45 A1.2,1.2 0 0 1 39.2,60.25 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M77.8,51.5 L81.5,55 L69.5,70.5 L61.25,62.5 L64.75,59 L69.25,63.5 Z" />
+    </group>
 </vector>
