@@ -13,6 +13,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Typeface
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
@@ -38,8 +39,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * Foreground service presenting the active or upcoming class:
  * - On Android 16 (API 36+): uses native Live Updates (ProgressStyle +
  *   shortCriticalText + requestPromotedOngoing) with unified 药大拾间 teal
- *   branding and a single left icon without a duplicate right largeIcon.
- * - On Android 15 and below: falls back to MediaStyle with a single left icon.
+ *   branding and a single left icon without a redundant right badge.
+ * - On Android 15 and below: falls back to MediaStyle with the same single icon.
  *
  * Strictly never requests AudioFocus and never plays any real or silent audio.
  */
@@ -371,7 +372,8 @@ class CourseIslandService : Service() {
             putBoolean("android.requestPromotedOngoing", true)
         }
 
-        // Omit largeIcon so the card keeps a single left icon without a duplicate badge on the right.
+        // Single left icon only (no right largeIcon badge), and rely on
+        // swipe-to-dismiss via deleteIntent without extra action buttons.
         return Notification.Builder(this, LIVE_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_island_course)
             .setColor(BRAND_TEAL_ICON_BG)
