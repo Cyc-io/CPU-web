@@ -83,8 +83,9 @@ android {
             }
         }
         debug {
-            applicationIdSuffix ".island"
-            resValue "string", "app_name", "药大拾间测试"
+            applicationIdSuffix ".island2"
+            versionNameSuffix "-ios-style"
+            resValue "string", "app_name", "拾间灵动岛"
             // QA only: run the debug fixture on the shrunk code a release ships (-PminifyDebug=true).
             if (project.findProperty("minifyDebug") == "true") {
                 minifyEnabled true
