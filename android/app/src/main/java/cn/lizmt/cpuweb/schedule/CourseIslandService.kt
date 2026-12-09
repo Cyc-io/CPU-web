@@ -43,7 +43,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * Foreground service presenting the active or upcoming class:
  * - On Android 16 (API 36+): uses native Live Updates (ProgressStyle +
  *   shortCriticalText + requestPromotedOngoing) with unified 药大拾间 teal
- *   branding and a self-contained 3-line teal badge (course + remaining + room).
+ *   branding, a clean left app-mark icon, and a compact right remaining-time badge.
  * - On Android 15 and below: falls back to MediaStyle with unified teal cover art.
  *
  * Strictly never requests AudioFocus and never plays any real or silent audio.
@@ -504,11 +504,8 @@ class CourseIslandService : Service() {
     }
 
     /**
-     * Draws a refined, high-DPI 3-zone 药大拾间 teal badge:
-     * - Seamless diagonal teal gradient + soft radial highlight (no harsh circle seams)
-     * - Top: course short name with 药大拾间 amber/mint phase dot
-     * - Center: typographic hero countdown (large tabular number + subtle unit)
-     * - Bottom: frosted capsule pill for classroom / clock time
+     * Draws a clean, spacious 2-line 药大拾间 teal badge focused on remaining time
+     * and classroom so the right badge stays uncluttered and readable at a glance.
      */
     private fun buildCoverBitmap(active: CourseIslandActive): Bitmap {
         val size = 320
@@ -516,7 +513,6 @@ class CourseIslandService : Service() {
         val canvas = Canvas(bitmap)
         val s = size.toFloat()
 
-        // Smooth 3-stop 药大拾间 teal gradient.
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 0f,
@@ -524,177 +520,57 @@ class CourseIslandService : Service() {
                 s,
                 s,
                 intArrayOf(BRAND_TEAL_TOP, BRAND_TEAL, BRAND_TEAL_DEEP),
-                floatArrayOf(0f, 0.52f, 1f),
+                floatArrayOf(0f, 0.55f, 1f),
                 Shader.TileMode.CLAMP,
             )
         }
         canvas.drawRect(0f, 0f, s, s, bgPaint)
 
-        // Seamless soft top-left ambient glow (avoids harsh overlapping circle edges).
         val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
-                s * 0.18f,
-                s * 0.14f,
-                s * 0.78f,
-                intArrayOf(Color.argb(66, 153, 246, 228), Color.argb(18, 255, 255, 255), Color.TRANSPARENT),
-                floatArrayOf(0f, 0.48f, 1f),
+                s * 0.20f,
+                s * 0.16f,
+                s * 0.76f,
+                intArrayOf(Color.argb(60, 153, 246, 228), Color.argb(14, 255, 255, 255), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.50f, 1f),
                 Shader.TileMode.CLAMP,
             )
         }
         canvas.drawRect(0f, 0f, s, s, glowPaint)
 
-        // Subtle glass rim inside the square edge.
-        val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 2f
-            color = Color.argb(38, 255, 255, 255)
-        }
-        canvas.drawRect(1f, 1f, s - 1f, s - 1f, rimPaint)
-
         val badge = CourseIslandTimeline.coverBadge(active)
         val centerX = s / 2f
-        val hasBottom = badge.bottomLabel.isNotEmpty()
+        val maxWidth = s * 0.84f
 
-        // 1) Top zone: phase dot + course short name, centered as one visual group.
-        val topPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(235, 255, 255, 255)
-            textAlign = Paint.Align.LEFT
+        val primaryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textSize = 38f
-            letterSpacing = 0.03f
+            textSize = 74f
+            setShadowLayer(8f, 0f, 3f, Color.argb(48, 0, 0, 0))
         }
-        val dotRadius = 7.5f
-        val dotGap = 11f
-        val topMaxWidth = s * 0.78f - (dotRadius * 2f + dotGap)
-        fitTextWidth(topPaint, badge.topLabel, topMaxWidth, minSize = 24f)
-        val topTextWidth = topPaint.measureText(badge.topLabel)
-        val groupWidth = dotRadius * 2f + dotGap + topTextWidth
-        val groupLeft = centerX - groupWidth / 2f
-        val topCenterY = if (hasBottom) s * 0.205f else s * 0.29f
-        val topBaselineY = topCenterY - (topPaint.descent() + topPaint.ascent()) / 2f
+        fitTextWidth(primaryPaint, badge.primaryLabel, maxWidth, minSize = 36f)
 
-        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = when (active.phase) {
-                CourseIslandPhase.IN_CLASS -> BRAND_AMBER
-                CourseIslandPhase.UPCOMING -> Color.parseColor("#99F6E4")
-                CourseIslandPhase.ENDED -> Color.argb(180, 255, 255, 255)
-            }
-        }
-        canvas.drawCircle(groupLeft + dotRadius, topCenterY, dotRadius, dotPaint)
-        canvas.drawText(badge.topLabel, groupLeft + dotRadius * 2f + dotGap, topBaselineY, topPaint)
-
-        // 2) Center hero zone: optically balanced large number + refined unit.
-        val primaryCenterY = if (hasBottom) s * 0.505f else s * 0.62f
-        drawHeroCountdown(canvas, badge.primaryLabel, centerX, primaryCenterY, maxWidth = s * 0.80f)
-
-        // 3) Bottom zone: frosted capsule pill for room / clock time.
-        if (hasBottom) {
+        if (badge.bottomLabel.isNotEmpty()) {
             val bottomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
+                color = Color.argb(235, 255, 255, 255)
                 textAlign = Paint.Align.CENTER
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                textSize = 36f
-                letterSpacing = 0.04f
+                textSize = 42f
+                letterSpacing = 0.03f
             }
-            val pillMaxTextWidth = s * 0.66f
-            fitTextWidth(bottomPaint, badge.bottomLabel, pillMaxTextWidth, minSize = 22f)
-            val textWidth = bottomPaint.measureText(badge.bottomLabel)
-            val pillHalfW = (textWidth / 2f + 26f).coerceIn(s * 0.24f, s * 0.42f)
-            val pillHalfH = 29f
-            val pillCenterY = s * 0.80f
-            val pillRect = RectF(
-                centerX - pillHalfW,
-                pillCenterY - pillHalfH,
-                centerX + pillHalfW,
-                pillCenterY + pillHalfH,
-            )
+            fitTextWidth(bottomPaint, badge.bottomLabel, maxWidth, minSize = 24f)
 
-            val pillFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(48, 255, 255, 255)
-            }
-            val pillStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = 1.8f
-                color = Color.argb(74, 255, 255, 255)
-            }
-            canvas.drawRoundRect(pillRect, pillHalfH, pillHalfH, pillFillPaint)
-            canvas.drawRoundRect(pillRect, pillHalfH, pillHalfH, pillStrokePaint)
-
-            val bottomBaselineY = pillCenterY - (bottomPaint.descent() + bottomPaint.ascent()) / 2f
-            canvas.drawText(badge.bottomLabel, centerX, bottomBaselineY, bottomPaint)
+            val primaryY = s * 0.41f - (primaryPaint.descent() + primaryPaint.ascent()) / 2f
+            val bottomY = s * 0.72f - (bottomPaint.descent() + bottomPaint.ascent()) / 2f
+            canvas.drawText(badge.primaryLabel, centerX, primaryY, primaryPaint)
+            canvas.drawText(badge.bottomLabel, centerX, bottomY, bottomPaint)
+        } else {
+            val primaryY = s * 0.52f - (primaryPaint.descent() + primaryPaint.ascent()) / 2f
+            canvas.drawText(badge.primaryLabel, centerX, primaryY, primaryPaint)
         }
 
         return bitmap
-    }
-
-    /**
-     * Renders countdown strings like "剩10秒", "剩75分", "15分后" with a large bold
-     * central numeral and smaller baseline-aligned prefix/suffix units.
-     */
-    private fun drawHeroCountdown(
-        canvas: Canvas,
-        label: String,
-        centerX: Float,
-        centerY: Float,
-        maxWidth: Float,
-    ) {
-        val match = HERO_COUNTDOWN_REGEX.matchEntire(label)
-        if (match == null) {
-            val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textAlign = Paint.Align.CENTER
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                textSize = 64f
-                setShadowLayer(8f, 0f, 3f, Color.argb(56, 0, 0, 0))
-            }
-            fitTextWidth(fallbackPaint, label, maxWidth, minSize = 34f)
-            val baselineY = centerY - (fallbackPaint.descent() + fallbackPaint.ascent()) / 2f
-            canvas.drawText(label, centerX, baselineY, fallbackPaint)
-            return
-        }
-
-        val prefix = match.groupValues[1]
-        val digits = match.groupValues[2]
-        val suffix = match.groupValues[3]
-
-        val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textAlign = Paint.Align.LEFT
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textSize = if (digits.length >= 3) 86f else 104f
-            setShadowLayer(10f, 0f, 4f, Color.argb(60, 0, 0, 0))
-        }
-        val unitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(220, 255, 255, 255)
-            textAlign = Paint.Align.LEFT
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textSize = if (suffix.length >= 2) 32f else 36f
-        }
-
-        val gap = 6f
-        fun totalWidth(): Float {
-            val pw = if (prefix.isNotEmpty()) unitPaint.measureText(prefix) + gap else 0f
-            val nw = numPaint.measureText(digits)
-            val sw = if (suffix.isNotEmpty()) gap + unitPaint.measureText(suffix) else 0f
-            return pw + nw + sw
-        }
-
-        while (totalWidth() > maxWidth && numPaint.textSize > 52f) {
-            numPaint.textSize -= 4f
-            unitPaint.textSize = (unitPaint.textSize - 1.5f).coerceAtLeast(22f)
-        }
-
-        val baselineY = centerY - (numPaint.descent() + numPaint.ascent()) / 2f
-        var cursorX = centerX - totalWidth() / 2f
-        if (prefix.isNotEmpty()) {
-            canvas.drawText(prefix, cursorX, baselineY - 4f, unitPaint)
-            cursorX += unitPaint.measureText(prefix) + gap
-        }
-        canvas.drawText(digits, cursorX, baselineY, numPaint)
-        cursorX += numPaint.measureText(digits) + gap
-        if (suffix.isNotEmpty()) {
-            canvas.drawText(suffix, cursorX, baselineY - 4f, unitPaint)
-        }
     }
 
     private fun fitTextWidth(paint: Paint, text: String, maxWidth: Float, minSize: Float) {
@@ -783,17 +659,15 @@ class CourseIslandService : Service() {
     }
 
     companion object {
-        // Unified 药大拾间 teal + warm amber palette (matches app icon & widget_accent).
+        // Unified 药大拾间 teal palette (matches widget_accent #0F8F7F & app icon).
         private val BRAND_TEAL = Color.parseColor("#0F8F7F")
         private val BRAND_TEAL_TOP = Color.parseColor("#17C3B2")
         private val BRAND_TEAL_BRIGHT = Color.parseColor("#14B8A6")
         private val BRAND_TEAL_DEEP = Color.parseColor("#075C52")
         // Luminance 0.146 (< 0.179 threshold) so Android tints the left 药大拾间 mark pure WHITE instead of black.
         private val BRAND_TEAL_ICON_BG = Color.parseColor("#0B786B")
-        private val BRAND_AMBER = Color.parseColor("#F59E0B")
         private val LIGHT_MODE_TITLE_TEAL = Color.parseColor("#14B8A6")
         private val LIGHT_MODE_SUBTITLE_TEAL = Color.parseColor("#45B8AC")
-        private val HERO_COUNTDOWN_REGEX = Regex("^(剩?)(\\d+)(秒|分后|分)$")
 
         private const val LIVE_CHANNEL_ID = "course_island_live_v1"
         private const val LEGACY_CHANNEL_ID = "course_island_media"
