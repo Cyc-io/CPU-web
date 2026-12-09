@@ -259,11 +259,13 @@ private fun CourseIslandSettingsSection(activity: MainActivity) {
         onChange = { checked ->
             if (checked) {
                 if (activity.hasNotificationPermission()) {
+                    CourseIslandSettings.clearDismissed(activity)
                     island.updateEnabled(true)
                     CourseIslandScheduler.sync(activity, activity.schedule)
                 } else {
                     activity.requestNotificationPermission { granted ->
                         if (granted) {
+                            CourseIslandSettings.clearDismissed(activity)
                             island.updateEnabled(true)
                             CourseIslandScheduler.sync(activity, activity.schedule)
                         } else {
@@ -273,7 +275,7 @@ private fun CourseIslandSettingsSection(activity: MainActivity) {
                 }
             } else {
                 island.updateEnabled(false)
-                CourseIslandScheduler.stopAndCancel(activity)
+                CourseIslandScheduler.stopAndCancel(activity, clearDismissed = true)
             }
         },
     )

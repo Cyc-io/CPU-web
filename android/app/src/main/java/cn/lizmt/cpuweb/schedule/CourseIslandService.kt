@@ -25,22 +25,20 @@ import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
-import android.text.SpannableString
-import android.text.Spanned
-import android.text.style.ForegroundColorSpan
-import android.text.style.StyleSpan
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.media.app.NotificationCompat as MediaNotificationCompat
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Foreground service presenting the active or upcoming class:
  * - On Android 16 (API 36+): uses native Live Updates (ProgressStyle +
- *   shortCriticalText + requestPromotedOngoing) with unified 药大拾间 teal
- *   branding and high-contrast typography for dark OEM fluid-cloud cards.
- * - On Android 15 and below: falls back to MediaStyle with unified teal cover art.
+ *   shortCriticalText + requestPromotedOngoing) with no MediaSession,
+ *   no music waveform, and no pause button.
+ * - On Android 15 and below: falls back to MediaStyle with per-course gradient
+ *   cover art so older OEM islands still display a capsule.
  *
  * Strictly never requests AudioFocus and never plays any real or silent audio.
  */
@@ -49,6 +47,8 @@ class CourseIslandService : Service() {
     private var mediaSession: MediaSessionCompat? = null
     private var currentEntry: CourseIslandEntry? = null
     private var inForeground = false
+    private var activeNotificationId: Int = NOTIFICATION_ID_BASE
+    private var pendingFreshAlert = true
 
     private val tickRunnable = Runnable { onTick() }
 
@@ -77,14 +77,19 @@ class CourseIslandService : Service() {
                 val now = System.currentTimeMillis()
                 currentEntry = CourseIslandTimeline.previewEntry(now)
                 isPreviewActive = true
+                prepareFreshPresentation()
                 renderAndSchedule(now)
                 return START_NOT_STICKY
             }
             ACTION_SHOW -> {
                 val entry = extractEntry(intent)
                 if (entry != null) {
+                    val isDifferentEntry = currentEntry?.id != entry.id || !inForeground
                     currentEntry = entry
                     isPreviewActive = entry.isPreview
+                    if (isDifferentEntry) {
+                        prepareFreshPresentation()
+                    }
                     renderAndSchedule(System.currentTimeMillis())
                 } else if (currentEntry != null) {
                     renderAndSchedule(System.currentTimeMillis())
@@ -114,6 +119,24 @@ class CourseIslandService : Service() {
     }
 
     private fun useNativeLiveUpdates(): Boolean = Build.VERSION.SDK_INT >= 36
+
+    /**
+     * Rotates the notification ID (and rebuilds MediaSession on legacy ROMs)
+     * whenever a fresh preview or course starts, so OEM islands like ColorOS
+     * Fluid Cloud do not keep the capsule permanently hidden after a prior dismiss.
+     */
+    private fun prepareFreshPresentation() {
+        val previousId = activeNotificationId
+        activeNotificationId = nextNotificationId()
+        pendingFreshAlert = true
+        if (!useNativeLiveUpdates()) {
+            releaseMediaSession()
+            initMediaSession()
+        }
+        if (previousId != activeNotificationId) {
+            runCatching { getSystemService(NotificationManager::class.java)?.cancel(previousId) }
+        }
+    }
 
     private fun initMediaSession() {
         if (mediaSession != null) return
@@ -199,6 +222,7 @@ class CourseIslandService : Service() {
         val nextActive = decision.active
         if (nextActive != null && nextActive.entry.id != previousId) {
             currentEntry = nextActive.entry
+            prepareFreshPresentation()
             renderAndSchedule(nowMillis)
         } else {
             tearDown(rescheduleNext = false)
@@ -259,12 +283,14 @@ class CourseIslandService : Service() {
     }
 
     private fun postForegroundNotification(active: CourseIslandActive) {
+        val onlyAlertOnce = !pendingFreshAlert
         val notification = if (Build.VERSION.SDK_INT >= 36) {
             releaseMediaSession()
-            buildLiveUpdateNotification(active)
+            buildLiveUpdateNotification(active, onlyAlertOnce)
         } else {
-            buildLegacyMediaNotification(active) ?: return
+            buildLegacyMediaNotification(active, onlyAlertOnce) ?: return
         }
+        pendingFreshAlert = false
 
         val started = runCatching {
             val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -272,31 +298,22 @@ class CourseIslandService : Service() {
             } else {
                 0
             }
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+            ServiceCompat.startForeground(this, activeNotificationId, notification, fgsType)
             inForeground = true
         }.isSuccess
         if (!started) {
             val manager = getSystemService(NotificationManager::class.java)
-            runCatching { manager?.notify(NOTIFICATION_ID, notification) }
+            runCatching { manager?.notify(activeNotificationId, notification) }
         }
     }
 
     @RequiresApi(36)
-    private fun buildLiveUpdateNotification(active: CourseIslandActive): Notification {
-        val rawTitle = CourseIslandTimeline.truncateTitle(active.entry.courseName)
-        val rawSubtitle = CourseIslandTimeline.formatArtist(active)
+    private fun buildLiveUpdateNotification(active: CourseIslandActive, onlyAlertOnce: Boolean): Notification {
+        val title = CourseIslandTimeline.truncateTitle(active.entry.courseName)
+        val subtitle = CourseIslandTimeline.formatArtist(active)
         val chipText = CourseIslandTimeline.shortChipText(active)
+        val (accentStart, _) = gradientForCourse(active.entry.courseName)
         val coverBitmap = buildCoverBitmap(active)
-
-        // ColorOS 16 Fluid Cloud always renders a dark frosted card even in Light Mode,
-        // where unstyled text can inherit black. Styling text explicitly keeps it crisp.
-        val styledTitle = SpannableString(rawTitle).apply {
-            setSpan(ForegroundColorSpan(Color.WHITE), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
-        val styledSubtitle = SpannableString(rawSubtitle).apply {
-            setSpan(ForegroundColorSpan(Color.parseColor("#D6E2EE")), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
 
         val progressMax = 1000
         val progressValue = when (active.phase) {
@@ -310,9 +327,8 @@ class CourseIslandService : Service() {
         val progressStyle = Notification.ProgressStyle()
             .setStyledByProgress(true)
             .setProgress(progressValue)
-            .setProgressTrackerIcon(Icon.createWithBitmap(buildTrackerDotBitmap()))
             .addProgressSegment(
-                Notification.ProgressStyle.Segment(progressMax).setColor(BRAND_TEAL_BRIGHT),
+                Notification.ProgressStyle.Segment(progressMax).setColor(accentStart),
             )
 
         val extras = Bundle().apply {
@@ -328,15 +344,16 @@ class CourseIslandService : Service() {
         return Notification.Builder(this, LIVE_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_island_course)
             .setLargeIcon(coverBitmap)
-            .setColor(BRAND_TEAL)
-            .setContentTitle(styledTitle)
-            .setContentText(styledSubtitle)
+            .setColor(accentStart)
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setSubText(if (active.entry.isPreview) "30秒预览" else "上课灵动岛")
             .setShortCriticalText(chipText)
             .setContentIntent(contentPendingIntent())
             .setDeleteIntent(dismissPendingIntent())
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_PROGRESS)
-            .setOnlyAlertOnce(true)
+            .setOnlyAlertOnce(onlyAlertOnce)
             .setOngoing(true)
             .setShowWhen(false)
             .addExtras(extras)
@@ -345,7 +362,7 @@ class CourseIslandService : Service() {
             .build()
     }
 
-    private fun buildLegacyMediaNotification(active: CourseIslandActive): Notification? {
+    private fun buildLegacyMediaNotification(active: CourseIslandActive, onlyAlertOnce: Boolean): Notification? {
         val session = mediaSession ?: run {
             initMediaSession()
             mediaSession
@@ -381,15 +398,16 @@ class CourseIslandService : Service() {
         return NotificationCompat.Builder(this, LEGACY_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_island_course)
             .setLargeIcon(coverBitmap)
-            .setColor(BRAND_TEAL)
             .setContentTitle(title)
             .setContentText(artist)
+            .setSubText(if (active.entry.isPreview) "30秒预览" else "上课灵动岛")
             .setContentIntent(contentPendingIntent())
+            .setDeleteIntent(dismissPendingIntent())
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setSilent(true)
-            .setOnlyAlertOnce(true)
+            .setOnlyAlertOnce(onlyAlertOnce)
             .setOngoing(true)
             .setShowWhen(false)
             .addAction(
@@ -426,32 +444,22 @@ class CourseIslandService : Service() {
         )
     }
 
-    /** Crisp white/teal glowing dot for the ProgressStyle tracker indicator. */
-    private fun buildTrackerDotBitmap(): Bitmap {
-        val size = 36
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val cx = size / 2f
-        val cy = size / 2f
-        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = BRAND_TEAL_BRIGHT
-        }
-        val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-        }
-        canvas.drawCircle(cx, cy, size * 0.44f, ringPaint)
-        canvas.drawCircle(cx, cy, size * 0.28f, corePaint)
-        return bitmap
+    private fun gradientForCourse(courseName: String): Pair<Int, Int> {
+        val hash = courseName.trim().hashCode()
+        val paletteIndex = ((hash % COVER_GRADIENTS.size) + COVER_GRADIENTS.size) % COVER_GRADIENTS.size
+        return COVER_GRADIENTS[paletteIndex]
     }
 
     /**
-     * Draws a clean unified 药大拾间 teal gradient badge showing classroom and
-     * remaining/upcoming time.
+     * Draws a crisp per-course gradient badge bitmap for expanded cards and legacy
+     * MediaStyle covers.
      */
     private fun buildCoverBitmap(active: CourseIslandActive): Bitmap {
         val size = 256
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
+
+        val (startColor, endColor) = gradientForCourse(active.entry.courseName)
 
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
@@ -459,18 +467,18 @@ class CourseIslandService : Service() {
                 0f,
                 size.toFloat(),
                 size.toFloat(),
-                BRAND_TEAL_BRIGHT,
-                BRAND_TEAL_DARK,
+                startColor,
+                endColor,
                 Shader.TileMode.CLAMP,
             )
         }
         canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), bgPaint)
 
         val orbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(38, 255, 255, 255)
+            color = Color.argb(46, 255, 255, 255)
         }
         canvas.drawCircle(size * 0.88f, size * 0.14f, size * 0.42f, orbPaint)
-        orbPaint.color = Color.argb(28, 0, 0, 0)
+        orbPaint.color = Color.argb(26, 0, 0, 0)
         canvas.drawCircle(size * 0.12f, size * 0.90f, size * 0.38f, orbPaint)
 
         val (primaryText, secondaryText) = CourseIslandTimeline.coverBadgeLines(active)
@@ -478,7 +486,7 @@ class CourseIslandService : Service() {
             color = Color.WHITE
             textAlign = Paint.Align.CENTER
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textSize = 80f
+            textSize = 84f
         }
         val maxWidth = size * 0.82f
         while (primaryPaint.measureText(primaryText) > maxWidth && primaryPaint.textSize > 34f) {
@@ -488,15 +496,15 @@ class CourseIslandService : Service() {
         val centerX = size / 2f
         if (secondaryText.isNotEmpty()) {
             val secondaryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(230, 255, 255, 255)
+                color = Color.argb(220, 255, 255, 255)
                 textAlign = Paint.Align.CENTER
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-                textSize = 36f
+                textSize = 34f
             }
             while (secondaryPaint.measureText(secondaryText) > maxWidth && secondaryPaint.textSize > 22f) {
                 secondaryPaint.textSize -= 2f
             }
-            val primaryY = size * 0.44f - (primaryPaint.descent() + primaryPaint.ascent()) / 2f
+            val primaryY = size * 0.46f - (primaryPaint.descent() + primaryPaint.ascent()) / 2f
             val secondaryY = size * 0.74f - (secondaryPaint.descent() + secondaryPaint.ascent()) / 2f
             canvas.drawText(primaryText, centerX, primaryY, primaryPaint)
             canvas.drawText(secondaryText, centerX, secondaryY, secondaryPaint)
@@ -525,7 +533,7 @@ class CourseIslandService : Service() {
             runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
             inForeground = false
         }
-        runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
+        runCatching { getSystemService(NotificationManager::class.java)?.cancel(activeNotificationId) }
         if (rescheduleNext) {
             CourseIslandScheduler.scheduleNextAlarmFromLocal(this)
         }
@@ -536,6 +544,7 @@ class CourseIslandService : Service() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(NotificationManager::class.java) ?: return
 
+        // Android 16 Live Updates require a non-MIN channel; DEFAULT + silent/no-vibrate is ideal.
         val liveChannel = NotificationChannel(
             LIVE_CHANNEL_ID,
             "上课实况胶囊",
@@ -584,15 +593,27 @@ class CourseIslandService : Service() {
     }
 
     companion object {
-        // Unified 药大拾间 teal palette (matches widget_accent #0F8F7F & app icon).
-        private val BRAND_TEAL = Color.parseColor("#0F8F7F")
-        private val BRAND_TEAL_BRIGHT = Color.parseColor("#14B8A6")
-        private val BRAND_TEAL_DARK = Color.parseColor("#0B6E62")
+        private val COVER_GRADIENTS = listOf(
+            Color.parseColor("#14B8A6") to Color.parseColor("#0F766E"), // Teal (药大拾间)
+            Color.parseColor("#3B82F6") to Color.parseColor("#1D4ED8"), // Ocean Blue
+            Color.parseColor("#6366F1") to Color.parseColor("#4338CA"), // Indigo Violet
+            Color.parseColor("#06B6D4") to Color.parseColor("#0369A1"), // Cyan Sky
+            Color.parseColor("#10B981") to Color.parseColor("#047857"), // Emerald Mint
+            Color.parseColor("#F59E0B") to Color.parseColor("#B45309"), // Warm Amber
+            Color.parseColor("#EC4899") to Color.parseColor("#BE185D"), // Rose Berry
+            Color.parseColor("#8B5CF6") to Color.parseColor("#5B21B6"), // Soft Purple
+        )
 
         private const val LIVE_CHANNEL_ID = "course_island_live_v1"
         private const val LEGACY_CHANNEL_ID = "course_island_media"
         private const val MEDIA_SESSION_TAG = "CourseIslandSession"
-        private const val NOTIFICATION_ID = 42001
+        private const val NOTIFICATION_ID_BASE = 42001
+        private const val NOTIFICATION_ID_SPAN = 500
+        private val notificationIdSeq = AtomicInteger(0)
+
+        private fun nextNotificationId(): Int =
+            NOTIFICATION_ID_BASE + (notificationIdSeq.getAndIncrement() % NOTIFICATION_ID_SPAN)
+
         private const val CONTENT_REQUEST_CODE = 42002
         private const val DISMISS_REQUEST_CODE = 42003
 
