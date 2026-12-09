@@ -55,13 +55,6 @@ data class CourseIslandDecision(
     val nextWakeMillis: Long?,
 )
 
-/** Three-line badge content rendered inside the unified 药大拾间 teal cover bitmap. */
-data class CourseIslandBadge(
-    val topLabel: String,
-    val primaryLabel: String,
-    val bottomLabel: String,
-)
-
 /**
  * Pure Kotlin timeline calculator for 上课实况 so every state transition
  * (课前 / 上课中 / 已下课 / 手动关闭防重拉) can be verified in fast unit tests.
@@ -161,48 +154,61 @@ object CourseIslandTimeline {
         CourseIslandPhase.ENDED -> 0L
     }
 
-    /**
-     * Refresh cadence for Android 16 Live Updates ProgressStyle: ticks every 1s
-     * during the 30s preview and every minute during real classes so the native
-     * progress bar and remaining-time label stay accurate.
-     */
-    fun liveUpdateRefreshDelayMillis(active: CourseIslandActive, nowMillis: Long): Long = when (active.phase) {
-        CourseIslandPhase.UPCOMING -> nextRefreshDelayMillis(active, nowMillis)
-        CourseIslandPhase.IN_CLASS -> {
-            val remaining = (active.entry.endMillis - nowMillis).coerceAtLeast(0L)
-            if (remaining == 0L) {
-                0L
-            } else if (active.entry.isPreview) {
-                minOf(1_000L, remaining) + 50L
-            } else {
-                val remainder = remaining % 60_000L
-                val step = if (remainder == 0L) 60_000L else remainder
-                minOf(step, remaining) + 50L
-            }
-        }
+    /** Remaining milliseconds until the current phase transitions (start for UPCOMING, end for IN_CLASS). */
+    fun remainingMillisOf(active: CourseIslandActive): Long = when (active.phase) {
+        CourseIslandPhase.UPCOMING -> active.remainingToStartMillis.coerceAtLeast(0L)
+        CourseIslandPhase.IN_CLASS -> (active.entry.durationMillis - active.elapsedMillis).coerceAtLeast(0L)
         CourseIslandPhase.ENDED -> 0L
     }
 
-    /** Short critical text (<= 7 chars) for Android 16 status-bar Live Update chips. */
+    /** True only during the 30s preview or the final 60 seconds, avoiding continuous 1s notification spam. */
+    fun usesSecondPrecision(active: CourseIslandActive): Boolean =
+        active.phase != CourseIslandPhase.ENDED &&
+            (active.entry.isPreview || remainingMillisOf(active) <= 60_000L)
+
+    /**
+     * Refresh cadence for Android 16 Live Updates ProgressStyle:
+     * - 1s cadence during the 30s preview or the final 60 seconds before start/end
+     * - 1m boundary cadence otherwise (with a 50ms cushion to prevent double ticks
+     *   and avoid Android NotificationManagerService rate-limit throttling).
+     */
+    fun liveUpdateRefreshDelayMillis(active: CourseIslandActive, nowMillis: Long): Long {
+        val remaining = when (active.phase) {
+            CourseIslandPhase.UPCOMING -> (active.entry.startMillis - nowMillis).coerceAtLeast(0L)
+            CourseIslandPhase.IN_CLASS -> (active.entry.endMillis - nowMillis).coerceAtLeast(0L)
+            CourseIslandPhase.ENDED -> 0L
+        }
+        if (remaining == 0L) return 0L
+        if (active.entry.isPreview || remaining <= 60_000L) {
+            val mod = remaining % 1_000L
+            val step = if (mod == 0L) 1_000L else mod
+            return minOf(step, remaining) + 50L
+        }
+        val distToFinalMinute = remaining - 60_000L
+        val mod = remaining % 60_000L
+        val step = if (mod == 0L) 60_000L else mod
+        return minOf(step, distToFinalMinute) + 50L
+    }
+
+    /** Short critical text (<= 7 chars) for Android 16 status-bar chips and HyperOS bigIslandArea. */
     fun shortChipText(active: CourseIslandActive): String {
-        val remainingClassMs = (active.entry.durationMillis - active.elapsedMillis).coerceAtLeast(0L)
+        if (active.phase == CourseIslandPhase.ENDED) return "已下课"
+        val remaining = remainingMillisOf(active)
+        if (usesSecondPrecision(active)) {
+            val totalSeconds = ((remaining + 999L) / 1_000L).coerceAtLeast(0L)
+            return String.format(Locale.US, "%02d:%02d", totalSeconds / 60L, totalSeconds % 60L)
+        }
+        val remMinutes = ((remaining + 59_999L) / 60_000L).coerceAtLeast(1L)
         val raw = when (active.phase) {
             CourseIslandPhase.UPCOMING -> {
-                if (active.remainingToStartMillis < 60_000L) {
-                    "即将上课"
-                } else {
-                    val minutes = ((active.remainingToStartMillis + 59_999L) / 60_000L).coerceAtLeast(1L)
-                    "${minutes}分后"
-                }
+                if (remMinutes < 60L) "${remMinutes}分后"
+                else if (remMinutes % 60L == 0L) "${remMinutes / 60L}小时后"
+                else "${remMinutes / 60L}h${remMinutes % 60L}m"
             }
             CourseIslandPhase.IN_CLASS -> {
-                if (active.entry.isPreview) {
-                    val seconds = ((remainingClassMs + 999L) / 1_000L).coerceAtLeast(1L)
-                    "剩${seconds}秒"
-                } else {
-                    val remMinutes = ((remainingClassMs + 59_999L) / 60_000L).coerceAtLeast(1L)
-                    "剩${remMinutes}分"
-                }
+                if (remMinutes < 60L) "剩${remMinutes}分"
+                else if (remMinutes % 60L == 0L) "剩${remMinutes / 60L}小时"
+                else "${remMinutes / 60L}h${remMinutes % 60L}m"
             }
             CourseIslandPhase.ENDED -> "已下课"
         }
@@ -217,27 +223,22 @@ object CourseIslandTimeline {
         return if (cleaned.length <= limit) cleaned else cleaned.take(limit - 1) + "…"
     }
 
-    /** Formats a concise secondary line centered on remaining time until class ends/starts. */
+    /**
+     * Formats a clean secondary line ("A101 · 08:00–09:40") without duplicating
+     * the live Chronometer countdown shown next to the title.
+     */
     fun formatArtist(active: CourseIslandActive): String {
         val room = active.entry.location.trim()
-        val remainingClassMs = (active.entry.durationMillis - active.elapsedMillis).coerceAtLeast(0L)
         if (active.entry.isPreview) {
-            val seconds = ((remainingClassMs + 999L) / 1_000L).coerceAtLeast(1L)
-            return if (room.isNotEmpty()) "还剩 ${seconds} 秒下课 · $room" else "还剩 ${seconds} 秒下课"
+            return if (room.isNotEmpty()) "$room · 30秒预览" else "30秒预览"
         }
+        val range = "${active.entry.startText}–${active.entry.endText}"
         return when (active.phase) {
             CourseIslandPhase.UPCOMING -> {
-                val leadText = if (active.remainingToStartMillis < 60_000L) {
-                    "即将上课"
-                } else {
-                    val minutes = ((active.remainingToStartMillis + 59_999L) / 60_000L).coerceAtLeast(1L)
-                    "还有 ${minutes} 分钟上课"
-                }
-                if (room.isNotEmpty()) "$leadText · $room" else "$leadText · ${active.entry.startText}"
+                if (room.isNotEmpty()) "$room · ${active.entry.startText} 上课" else "$range 上课"
             }
             CourseIslandPhase.IN_CLASS -> {
-                val remMinutes = ((remainingClassMs + 59_999L) / 60_000L).coerceAtLeast(1L)
-                if (room.isNotEmpty()) "还剩 ${remMinutes} 分钟下课 · $room" else "还剩 ${remMinutes} 分钟下课 · ${active.entry.endText}"
+                if (room.isNotEmpty()) "$room · $range" else "上课中 · $range"
             }
             CourseIslandPhase.ENDED -> {
                 if (room.isNotEmpty()) "已下课 · $room" else "已下课"
@@ -246,49 +247,32 @@ object CourseIslandTimeline {
     }
 
     /**
-     * Three-line self-contained badge content (course short name + remaining time + room)
-     * rendered inside the unified 药大拾间 teal cover bitmap so all key info stays
-     * crystal-clear even on OEM light-mode dark-card contrast bugs.
+     * Secondary line for Android 15 and below (MediaStyle): stays time-range based during
+     * IN_CLASS so text never freezes while the system advances the playback progress bar natively.
      */
-    fun coverBadge(active: CourseIslandActive): CourseIslandBadge {
-        val shortCourse = truncateTitle(active.entry.courseName, maxChars = 4)
+    fun formatLegacyArtist(active: CourseIslandActive): String {
         val room = active.entry.location.trim()
-        val remainingClassMs = (active.entry.durationMillis - active.elapsedMillis).coerceAtLeast(0L)
+        if (active.entry.isPreview) {
+            return if (room.isNotEmpty()) "上课中 · $room · 30秒预览" else "上课中 · 30秒预览"
+        }
         return when (active.phase) {
             CourseIslandPhase.UPCOMING -> {
-                val countdown = if (active.remainingToStartMillis < 60_000L) {
-                    "即将"
+                val remaining = remainingMillisOf(active)
+                val leadText = if (remaining <= 60_000L) {
+                    "即将上课"
                 } else {
-                    val minutes = ((active.remainingToStartMillis + 59_999L) / 60_000L).coerceAtLeast(1L)
-                    "${minutes}分后"
+                    val minutes = ((remaining + 59_999L) / 60_000L).coerceAtLeast(1L)
+                    "还有 ${minutes} 分钟上课"
                 }
-                val bottom = room.ifEmpty { "${active.entry.startText}上课" }
-                CourseIslandBadge(
-                    topLabel = shortCourse,
-                    primaryLabel = countdown,
-                    bottomLabel = bottom,
-                )
+                if (room.isNotEmpty()) "$leadText · $room" else "$leadText · ${active.entry.startText}"
             }
             CourseIslandPhase.IN_CLASS -> {
-                val remLabel = if (active.entry.isPreview) {
-                    val seconds = ((remainingClassMs + 999L) / 1_000L).coerceAtLeast(1L)
-                    "剩${seconds}秒"
-                } else {
-                    val remMinutes = ((remainingClassMs + 59_999L) / 60_000L).coerceAtLeast(1L)
-                    "剩${remMinutes}分"
-                }
-                val bottom = room.ifEmpty { "${active.entry.endText}下课" }
-                CourseIslandBadge(
-                    topLabel = shortCourse,
-                    primaryLabel = remLabel,
-                    bottomLabel = bottom,
-                )
+                val range = "${active.entry.startText}–${active.entry.endText}"
+                if (room.isNotEmpty()) "上课中 · $room · $range" else "上课中 · $range"
             }
-            CourseIslandPhase.ENDED -> CourseIslandBadge(
-                topLabel = shortCourse,
-                primaryLabel = "已下课",
-                bottomLabel = room,
-            )
+            CourseIslandPhase.ENDED -> {
+                if (room.isNotEmpty()) "已下课 · $room" else "已下课"
+            }
         }
     }
 
