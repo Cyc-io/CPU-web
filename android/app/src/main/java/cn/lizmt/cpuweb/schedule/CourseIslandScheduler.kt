@@ -2,12 +2,15 @@ package cn.lizmt.cpuweb.schedule
 
 import android.Manifest
 import android.app.AlarmManager
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -19,7 +22,7 @@ import java.util.GregorianCalendar
 import java.util.Locale
 import java.util.TimeZone
 
-/** One dated class occurrence normalized for the media-capsule island. */
+/** One dated class occurrence normalized for the island capsule. */
 data class CourseIslandEntry(
     val id: String,
     val courseName: String,
@@ -131,9 +134,8 @@ object CourseIslandTimeline {
     }
 
     /**
-     * Delay until the next UI/state refresh: minute boundary ticks while waiting
-     * before class, or the exact class end timestamp while in class (system media
-     * progress interpolates smoothly at speed 1f without waking the CPU).
+     * Delay until the next UI/state refresh for MediaStyle (system interpolates
+     * playback progress smoothly at speed 1f without waking the CPU).
      */
     fun nextRefreshDelayMillis(active: CourseIslandActive, nowMillis: Long): Long = when (active.phase) {
         CourseIslandPhase.UPCOMING -> {
@@ -152,6 +154,48 @@ object CourseIslandTimeline {
         CourseIslandPhase.ENDED -> 0L
     }
 
+    /**
+     * Refresh cadence for Android 16 Live Updates ProgressStyle: ticks every 1s
+     * during the 30s preview and every minute during real classes so the native
+     * progress bar advances smoothly.
+     */
+    fun liveUpdateRefreshDelayMillis(active: CourseIslandActive, nowMillis: Long): Long = when (active.phase) {
+        CourseIslandPhase.UPCOMING -> nextRefreshDelayMillis(active, nowMillis)
+        CourseIslandPhase.IN_CLASS -> {
+            val remaining = (active.entry.endMillis - nowMillis).coerceAtLeast(0L)
+            if (remaining == 0L) {
+                0L
+            } else if (active.entry.isPreview) {
+                minOf(1_000L, remaining) + 50L
+            } else {
+                val remainder = remaining % 60_000L
+                val step = if (remainder == 0L) 60_000L else remainder
+                minOf(step, remaining) + 50L
+            }
+        }
+        CourseIslandPhase.ENDED -> 0L
+    }
+
+    /** Short critical text (<= 7 chars) for Android 16 status-bar Live Update chips. */
+    fun shortChipText(active: CourseIslandActive): String {
+        val room = active.entry.location.trim()
+        val raw = when (active.phase) {
+            CourseIslandPhase.UPCOMING -> {
+                if (active.remainingToStartMillis < 60_000L) {
+                    "即将上课"
+                } else {
+                    val minutes = ((active.remainingToStartMillis + 59_999L) / 60_000L).coerceAtLeast(1L)
+                    "${minutes}分后"
+                }
+            }
+            CourseIslandPhase.IN_CLASS -> {
+                if (room.isNotEmpty()) room else active.entry.courseName.trim().take(4).ifEmpty { "上课中" }
+            }
+            CourseIslandPhase.ENDED -> "已下课"
+        }
+        return if (raw.length <= 7) raw else raw.take(7)
+    }
+
     /** Truncates long course names so OEM status-bar capsules stay readable. */
     fun truncateTitle(raw: String, maxChars: Int = MAX_TITLE_LENGTH): String {
         val cleaned = raw.trim().replace(Regex("\\s+"), " ")
@@ -160,7 +204,7 @@ object CourseIslandTimeline {
         return if (cleaned.length <= limit) cleaned else cleaned.take(limit - 1) + "…"
     }
 
-    /** Formats a concise secondary line (`METADATA_KEY_ARTIST`) for pre-class, in-class, ended, or preview. */
+    /** Formats a concise secondary line (`METADATA_KEY_ARTIST` / contentText) for pre-class, in-class, ended, or preview. */
     fun formatArtist(active: CourseIslandActive): String {
         val room = active.entry.location.trim()
         if (active.entry.isPreview) {
@@ -429,11 +473,35 @@ class CourseIslandSettings(context: Context) {
 object CourseIslandScheduler {
     const val ACTION_WAKE = "cn.lizmt.cpuweb.schedule.COURSE_ISLAND_WAKE"
     private const val ALARM_REQUEST_CODE = 4201
+    private const val ACTION_MANAGE_APP_PROMOTED_NOTIFICATIONS = "android.settings.MANAGE_APP_PROMOTED_NOTIFICATIONS"
+
+    fun supportsNativeLiveUpdates(): Boolean = Build.VERSION.SDK_INT >= 36
 
     fun hasNotificationPermission(context: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
+
+    fun canPostPromotedNotifications(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 36) return false
+        val manager = context.applicationContext.getSystemService(NotificationManager::class.java) ?: return false
+        return runCatching { manager.canPostPromotedNotifications() }.getOrDefault(false)
+    }
+
+    fun openPromotedNotificationSettings(context: Context) {
+        val promoted = Intent(ACTION_MANAGE_APP_PROMOTED_NOTIFICATIONS).apply {
+            data = Uri.parse("package:${context.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val opened = runCatching { context.startActivity(promoted) }.isSuccess
+        if (!opened) {
+            val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(fallback) }
+        }
+    }
 
     /** Evaluates current schedule state, updates/stops the service, and arms the next alarm. */
     fun sync(

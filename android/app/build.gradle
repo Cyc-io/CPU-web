@@ -42,7 +42,7 @@ def escapeJavaString = { value ->
 
 android {
     namespace "cn.lizmt.cpuweb.schedule"
-    compileSdk 35
+    compileSdk 36
 
     lint {
         // Widget text is sized in dp on purpose: the launcher would scale sp with the system text size.

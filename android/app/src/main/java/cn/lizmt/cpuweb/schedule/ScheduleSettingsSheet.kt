@@ -245,11 +245,14 @@ fun ScheduleSettingsSheet(activity: MainActivity, readOnly: Boolean, together: B
     }
 }
 
-/** 上课灵动岛（实验性）：开关、课前提前显示时间、说明文案与 30 秒真机预览。 */
+/** 上课灵动岛（实验性）：开关、课前提前显示时间、Android 16 实况权限引导与 30 秒真机预览。 */
 @Composable
 private fun CourseIslandSettingsSection(activity: MainActivity) {
     val island = activity.island
     val meta = MaterialTheme.colorScheme.onSurfaceVariant
+    val nativeLive = CourseIslandScheduler.supportsNativeLiveUpdates()
+    val canPromote = remember(island.enabled) { CourseIslandScheduler.canPostPromotedNotifications(activity) }
+
     SettingsSwitchRow(
         title = "开启上课灵动岛",
         checked = island.enabled,
@@ -284,12 +287,26 @@ private fun CourseIslandSettingsSection(activity: MainActivity) {
         if (island.enabled) CourseIslandScheduler.sync(activity, activity.schedule)
     }
     Text(
-        "通过系统媒体通知在状态栏灵动岛与锁屏展示课前倒计时和上课进度，不会申请音频焦点，不会打断听歌。",
+        if (nativeLive) {
+            "当前系统已启用 Android 16 原生实况通知，收起态直接显示教室号或倒计时，不再伪装为媒体播放器。"
+        } else {
+            "通过系统媒体通知在状态栏灵动岛与锁屏展示课前倒计时和上课进度，不会申请音频焦点，不会打断听歌。"
+        },
         fontSize = 12.sp,
         lineHeight = 17.sp,
         color = meta,
         modifier = Modifier.padding(top = 8.dp, bottom = 10.dp),
     )
+    if (nativeLive) {
+        SettingsNavRow(
+            title = "实况通知权限",
+            value = if (canPromote) "已开启" else "去开启",
+            valueColor = if (canPromote) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+        ) {
+            CourseIslandScheduler.openPromotedNotificationSettings(activity)
+        }
+        Spacer(Modifier.height(6.dp))
+    }
     OutlinedButton(
         onClick = {
             val launchPreview = {

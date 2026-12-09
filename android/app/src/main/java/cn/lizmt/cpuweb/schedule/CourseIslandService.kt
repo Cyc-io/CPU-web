@@ -15,7 +15,9 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -23,15 +25,19 @@ import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
+import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.media.app.NotificationCompat as MediaNotificationCompat
 
 /**
- * Foreground service presenting the active or upcoming class as a standard
- * MediaStyle notification capsule for OEM islands (HyperOS, ColorOS, OriginOS,
- * MagicOS) and lock screen media cards.
+ * Foreground service presenting the active or upcoming class:
+ * - On Android 16 (API 36+): uses native Live Updates (ProgressStyle +
+ *   shortCriticalText + requestPromotedOngoing) with no MediaSession,
+ *   no music waveform, and no pause button.
+ * - On Android 15 and below: falls back to MediaStyle with per-course gradient
+ *   cover art so older OEM islands still display a capsule.
  *
  * Strictly never requests AudioFocus and never plays any real or silent audio.
  */
@@ -48,8 +54,10 @@ class CourseIslandService : Service() {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
-        ensureChannel()
-        initMediaSession()
+        ensureChannels()
+        if (!useNativeLiveUpdates()) {
+            initMediaSession()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -102,6 +110,8 @@ class CourseIslandService : Service() {
         super.onDestroy()
     }
 
+    private fun useNativeLiveUpdates(): Boolean = Build.VERSION.SDK_INT >= 36
+
     private fun initMediaSession() {
         if (mediaSession != null) return
         mediaSession = MediaSessionCompat(this, MEDIA_SESSION_TAG).apply {
@@ -115,7 +125,6 @@ class CourseIslandService : Service() {
                 }
 
                 override fun onPlay() {
-                    // Keep STATE_PLAYING alive if the user taps play on the lock screen card.
                     renderAndSchedule(System.currentTimeMillis())
                 }
             })
@@ -145,7 +154,6 @@ class CourseIslandService : Service() {
             if (now >= entry.endMillis) {
                 isPreviewActive = false
                 currentEntry = null
-                // After the 30s preview ends, return to a real active class if enabled; otherwise close.
                 advanceOrStop(now)
                 return
             }
@@ -159,12 +167,10 @@ class CourseIslandService : Service() {
         }
 
         if (now < entry.endMillis) {
-            // Still in the current course's upcoming or in-class window.
             renderAndSchedule(now)
             return
         }
 
-        // Current class finished: seamlessly advance to the next window or stop and arm AlarmManager.
         advanceOrStop(now)
     }
 
@@ -205,7 +211,6 @@ class CourseIslandService : Service() {
         val leadMinutes = CourseIslandSettings.leadMinutes(this)
         val phase = CourseIslandTimeline.phaseOf(entry, nowMillis, leadMinutes)
         if (phase == null || phase == CourseIslandPhase.ENDED) {
-            // Ensure startForeground contract is satisfied if this was just launched via startForegroundService.
             if (!inForeground) {
                 val fallbackState = CourseIslandActive(
                     entry = entry,
@@ -242,15 +247,97 @@ class CourseIslandService : Service() {
 
         postForegroundNotification(active)
 
-        val delayMs = CourseIslandTimeline.nextRefreshDelayMillis(active, nowMillis)
+        val delayMs = if (useNativeLiveUpdates()) {
+            CourseIslandTimeline.liveUpdateRefreshDelayMillis(active, nowMillis)
+        } else {
+            CourseIslandTimeline.nextRefreshDelayMillis(active, nowMillis)
+        }
         handler.postDelayed(tickRunnable, delayMs.coerceAtLeast(100L))
     }
 
     private fun postForegroundNotification(active: CourseIslandActive) {
+        val notification = if (Build.VERSION.SDK_INT >= 36) {
+            releaseMediaSession()
+            buildLiveUpdateNotification(active)
+        } else {
+            buildLegacyMediaNotification(active) ?: return
+        }
+
+        val started = runCatching {
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            } else {
+                0
+            }
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+            inForeground = true
+        }.isSuccess
+        if (!started) {
+            val manager = getSystemService(NotificationManager::class.java)
+            runCatching { manager?.notify(NOTIFICATION_ID, notification) }
+        }
+    }
+
+    @RequiresApi(36)
+    private fun buildLiveUpdateNotification(active: CourseIslandActive): Notification {
+        val title = CourseIslandTimeline.truncateTitle(active.entry.courseName)
+        val subtitle = CourseIslandTimeline.formatArtist(active)
+        val chipText = CourseIslandTimeline.shortChipText(active)
+        val (accentStart, _) = gradientForCourse(active.entry.courseName)
+        val coverBitmap = buildCoverBitmap(active)
+
+        val progressMax = 1000
+        val progressValue = when (active.phase) {
+            CourseIslandPhase.UPCOMING -> 0
+            CourseIslandPhase.IN_CLASS -> {
+                ((active.elapsedMillis * progressMax) / active.entry.durationMillis).toInt().coerceIn(0, progressMax)
+            }
+            CourseIslandPhase.ENDED -> progressMax
+        }
+
+        val progressStyle = Notification.ProgressStyle()
+            .setStyledByProgress(true)
+            .setProgress(progressValue)
+            .addProgressSegment(
+                Notification.ProgressStyle.Segment(progressMax).setColor(accentStart),
+            )
+
+        val extras = Bundle().apply {
+            putBoolean("android.requestPromotedOngoing", true)
+        }
+
+        val dismissAction = Notification.Action.Builder(
+            Icon.createWithResource(this, R.drawable.ic_island_close),
+            "收起",
+            dismissPendingIntent(),
+        ).build()
+
+        return Notification.Builder(this, LIVE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_island_course)
+            .setLargeIcon(coverBitmap)
+            .setColor(accentStart)
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setSubText(if (active.entry.isPreview) "30秒预览" else "上课灵动岛")
+            .setShortCriticalText(chipText)
+            .setContentIntent(contentPendingIntent())
+            .setDeleteIntent(dismissPendingIntent())
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setCategory(Notification.CATEGORY_PROGRESS)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .setShowWhen(false)
+            .addExtras(extras)
+            .addAction(dismissAction)
+            .setStyle(progressStyle)
+            .build()
+    }
+
+    private fun buildLegacyMediaNotification(active: CourseIslandActive): Notification? {
         val session = mediaSession ?: run {
             initMediaSession()
             mediaSession
-        } ?: return
+        } ?: return null
 
         val title = CourseIslandTimeline.truncateTitle(active.entry.courseName)
         val artist = CourseIslandTimeline.formatArtist(active)
@@ -267,8 +354,6 @@ class CourseIslandService : Service() {
             .build()
         session.setMetadata(metadata)
 
-        // Always keep STATE_PLAYING so OEM ROMs keep the capsule alive, while declaring
-        // zero transport actions so the oversized center pause (||) button is hidden.
         val speed = if (active.phase == CourseIslandPhase.IN_CLASS) 1.0f else 0.0f
         val position = if (active.phase == CourseIslandPhase.IN_CLASS) active.elapsedMillis else 0L
         val playbackState = PlaybackStateCompat.Builder()
@@ -278,34 +363,73 @@ class CourseIslandService : Service() {
         session.setPlaybackState(playbackState)
         if (!session.isActive) session.isActive = true
 
-        val notification = buildNotification(session, active, title, artist, coverBitmap)
-        val started = runCatching {
-            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            } else {
-                0
-            }
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
-            inForeground = true
-        }.isSuccess
-        if (!started) {
-            val manager = getSystemService(NotificationManager::class.java)
-            runCatching { manager?.notify(NOTIFICATION_ID, notification) }
+        val mediaStyle = MediaNotificationCompat.MediaStyle()
+            .setMediaSession(session.sessionToken)
+
+        return NotificationCompat.Builder(this, LEGACY_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_island_course)
+            .setLargeIcon(coverBitmap)
+            .setContentTitle(title)
+            .setContentText(artist)
+            .setSubText(if (active.entry.isPreview) "30秒预览" else "上课灵动岛")
+            .setContentIntent(contentPendingIntent())
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .setShowWhen(false)
+            .addAction(
+                NotificationCompat.Action.Builder(
+                    R.drawable.ic_island_close,
+                    "收起",
+                    dismissPendingIntent(),
+                ).build(),
+            )
+            .setStyle(mediaStyle)
+            .build()
+    }
+
+    private fun contentPendingIntent(): PendingIntent {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            putExtra(MainActivity.EXTRA_OPEN_SCHEDULE, true)
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
+        return PendingIntent.getActivity(
+            this,
+            CONTENT_REQUEST_CODE,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun dismissPendingIntent(): PendingIntent {
+        val dismissIntent = Intent(this, CourseIslandService::class.java).setAction(ACTION_DISMISS)
+        return PendingIntent.getService(
+            this,
+            DISMISS_REQUEST_CODE,
+            dismissIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun gradientForCourse(courseName: String): Pair<Int, Int> {
+        val hash = courseName.trim().hashCode()
+        val paletteIndex = ((hash % COVER_GRADIENTS.size) + COVER_GRADIENTS.size) % COVER_GRADIENTS.size
+        return COVER_GRADIENTS[paletteIndex]
     }
 
     /**
-     * Draws a crisp per-course gradient cover bitmap so OEM islands extract rich
-     * tint colors and display the classroom / countdown clearly in the cover slot.
+     * Draws a crisp per-course gradient badge bitmap for expanded cards and legacy
+     * MediaStyle covers.
      */
     private fun buildCoverBitmap(active: CourseIslandActive): Bitmap {
         val size = 256
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
-        val hash = active.entry.courseName.trim().hashCode()
-        val paletteIndex = ((hash % COVER_GRADIENTS.size) + COVER_GRADIENTS.size) % COVER_GRADIENTS.size
-        val (startColor, endColor) = COVER_GRADIENTS[paletteIndex]
+        val (startColor, endColor) = gradientForCourse(active.entry.courseName)
 
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
@@ -320,7 +444,6 @@ class CourseIslandService : Service() {
         }
         canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), bgPaint)
 
-        // Subtle ambient light orbs for depth on glassmorphic OEM cards.
         val orbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(46, 255, 255, 255)
         }
@@ -363,60 +486,6 @@ class CourseIslandService : Service() {
         return bitmap
     }
 
-    private fun buildNotification(
-        session: MediaSessionCompat,
-        active: CourseIslandActive,
-        title: String,
-        artist: String,
-        coverBitmap: Bitmap,
-    ): Notification {
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            putExtra(MainActivity.EXTRA_OPEN_SCHEDULE, true)
-            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        }
-        val contentIntent = PendingIntent.getActivity(
-            this,
-            CONTENT_REQUEST_CODE,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        val dismissIntent = Intent(this, CourseIslandService::class.java).setAction(ACTION_DISMISS)
-        val dismissPendingIntent = PendingIntent.getService(
-            this,
-            DISMISS_REQUEST_CODE,
-            dismissIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        val mediaStyle = MediaNotificationCompat.MediaStyle()
-            .setMediaSession(session.sessionToken)
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_island_course)
-            .setLargeIcon(coverBitmap)
-            .setContentTitle(title)
-            .setContentText(artist)
-            .setSubText(if (active.entry.isPreview) "30秒预览" else "上课灵动岛")
-            .setContentIntent(contentIntent)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setSilent(true)
-            .setOnlyAlertOnce(true)
-            .setOngoing(true)
-            .setShowWhen(false)
-            .addAction(
-                NotificationCompat.Action.Builder(
-                    R.drawable.ic_island_close,
-                    "收起",
-                    dismissPendingIntent,
-                ).build(),
-            )
-            .setStyle(mediaStyle)
-            .build()
-    }
-
     private fun handleManualDismiss() {
         val entry = currentEntry
         if (entry != null && !entry.isPreview) {
@@ -441,22 +510,38 @@ class CourseIslandService : Service() {
         stopSelf()
     }
 
-    private fun ensureChannel() {
+    private fun ensureChannels() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(NotificationManager::class.java) ?: return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "上课灵动岛",
-            NotificationManager.IMPORTANCE_LOW,
+
+        // Android 16 Live Updates require a non-MIN channel; DEFAULT + silent/no-vibrate is ideal.
+        val liveChannel = NotificationChannel(
+            LIVE_CHANNEL_ID,
+            "上课实况胶囊",
+            NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = "通过系统媒体胶囊在状态栏和锁屏展示课前倒计时与上课进度"
+            description = "在状态栏胶囊和锁屏实时展示课前倒计时与上课进度"
             setSound(null, null)
             enableVibration(false)
             enableLights(false)
             setShowBadge(false)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
-        manager.createNotificationChannel(channel)
+        manager.createNotificationChannel(liveChannel)
+
+        val legacyChannel = NotificationChannel(
+            LEGACY_CHANNEL_ID,
+            "上课灵动岛（兼容模式）",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "Android 15 及以下通过系统媒体胶囊展示上课进度"
+            setSound(null, null)
+            enableVibration(false)
+            enableLights(false)
+            setShowBadge(false)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+        manager.createNotificationChannel(legacyChannel)
     }
 
     private fun extractEntry(intent: Intent): CourseIslandEntry? {
@@ -489,7 +574,8 @@ class CourseIslandService : Service() {
             Color.parseColor("#8B5CF6") to Color.parseColor("#5B21B6"), // Soft Purple
         )
 
-        private const val CHANNEL_ID = "course_island_media"
+        private const val LIVE_CHANNEL_ID = "course_island_live_v1"
+        private const val LEGACY_CHANNEL_ID = "course_island_media"
         private const val MEDIA_SESSION_TAG = "CourseIslandSession"
         private const val NOTIFICATION_ID = 42001
         private const val CONTENT_REQUEST_CODE = 42002
@@ -529,7 +615,6 @@ class CourseIslandService : Service() {
                 putExtra(EXTRA_END_MS, entry.endMillis)
                 putExtra(EXTRA_IS_PREVIEW, entry.isPreview)
             }
-            // Wrap in runCatching to remain crash-free under Android 12+/14+ background FGS restrictions.
             runCatching { ContextCompat.startForegroundService(context, intent) }
         }
 
