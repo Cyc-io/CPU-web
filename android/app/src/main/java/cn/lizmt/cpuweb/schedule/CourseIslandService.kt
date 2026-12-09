@@ -8,6 +8,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -20,6 +24,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.media.app.NotificationCompat as MediaNotificationCompat
+import java.util.Locale
 
 /**
  * Foreground service presenting the active or upcoming class as a standard
@@ -33,6 +38,8 @@ class CourseIslandService : Service() {
     private var mediaSession: MediaSessionCompat? = null
     private var currentEntry: CourseIslandEntry? = null
     private var inForeground = false
+    private var cachedArtwork: Bitmap? = null
+    private var cachedArtworkKey: String? = null
 
     private val tickRunnable = Runnable { onTick() }
 
@@ -89,6 +96,9 @@ class CourseIslandService : Service() {
     override fun onDestroy() {
         handler.removeCallbacks(tickRunnable)
         releaseMediaSession()
+        cachedArtwork?.recycle()
+        cachedArtwork = null
+        cachedArtworkKey = null
         inForeground = false
         isPreviewActive = false
         isRunning = false
@@ -247,16 +257,21 @@ class CourseIslandService : Service() {
 
         val title = CourseIslandTimeline.truncateTitle(active.entry.courseName)
         val artist = CourseIslandTimeline.formatArtist(active)
+        val detail = CourseIslandTimeline.formatDetailLine(active)
         val durationMs = active.entry.durationMillis
+        val artwork = obtainArtwork(title, active.phase)
 
-        val metadata = MediaMetadataCompat.Builder()
+        val metadataBuilder = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
+            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, detail)
             .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, title)
             .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, artist)
             .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
-            .build()
-        session.setMetadata(metadata)
+        if (artwork != null) {
+            metadataBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, artwork)
+        }
+        session.setMetadata(metadataBuilder.build())
 
         // Always keep STATE_PLAYING: switching to STATE_PAUSED causes OEM ROMs to collapse the capsule.
         val speed = if (active.phase == CourseIslandPhase.IN_CLASS) 1.0f else 0.0f
@@ -272,7 +287,7 @@ class CourseIslandService : Service() {
         session.setPlaybackState(playbackState)
         if (!session.isActive) session.isActive = true
 
-        val notification = buildNotification(session, active, title, artist)
+        val notification = buildNotification(session, active, title, artist, detail, artwork)
         val started = runCatching {
             val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
@@ -288,11 +303,54 @@ class CourseIslandService : Service() {
         }
     }
 
+    private fun obtainArtwork(title: String, phase: CourseIslandPhase): Bitmap? {
+        val badge = title.firstOrNull { !it.isWhitespace() }?.uppercaseChar()?.toString() ?: "课"
+        val key = "${phase.name}|$badge"
+        if (cachedArtwork != null && cachedArtworkKey == key) return cachedArtwork
+
+        val size = 192
+        val bitmap = runCatching { Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888) }.getOrNull()
+            ?: return cachedArtwork
+        val canvas = Canvas(bitmap)
+        val accent = when (phase) {
+            CourseIslandPhase.UPCOMING -> 0xFF1F7A63.toInt()
+            CourseIslandPhase.IN_CLASS -> 0xFF1A66CC.toInt()
+            CourseIslandPhase.ENDED -> 0xFF525B66.toInt()
+        }
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accent
+        }
+        canvas.drawRoundRect(RectF(0f, 0f, size.toFloat(), size.toFloat()), 44f, 44f, bgPaint)
+
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 6f
+            color = 0x55FFFFFF
+        }
+        canvas.drawRoundRect(RectF(12f, 12f, size - 12f, size - 12f), 34f, 34f, ringPaint)
+
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFFFFFFF.toInt()
+            textAlign = Paint.Align.CENTER
+            textSize = if (badge.length == 1) 84f else 68f
+            isFakeBoldText = true
+        }
+        val baseline = size / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
+        canvas.drawText(badge.format(Locale.ROOT), size / 2f, baseline, textPaint)
+
+        cachedArtwork?.recycle()
+        cachedArtwork = bitmap
+        cachedArtworkKey = key
+        return bitmap
+    }
+
     private fun buildNotification(
         session: MediaSessionCompat,
         active: CourseIslandActive,
         title: String,
         artist: String,
+        detail: String,
+        artwork: Bitmap?,
     ): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             putExtra(MainActivity.EXTRA_OPEN_SCHEDULE, true)
@@ -321,7 +379,16 @@ class CourseIslandService : Service() {
             .setSmallIcon(R.drawable.ic_island_course)
             .setContentTitle(title)
             .setContentText(artist)
-            .setSubText(if (active.entry.isPreview) "30秒预览" else "上课灵动岛")
+            .setSubText(detail)
+            .setLargeIcon(artwork)
+            .setColorized(true)
+            .setColor(
+                when (active.phase) {
+                    CourseIslandPhase.UPCOMING -> 0xFF1F7A63.toInt()
+                    CourseIslandPhase.IN_CLASS -> 0xFF1A66CC.toInt()
+                    CourseIslandPhase.ENDED -> 0xFF525B66.toInt()
+                },
+            )
             .setContentIntent(contentIntent)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
