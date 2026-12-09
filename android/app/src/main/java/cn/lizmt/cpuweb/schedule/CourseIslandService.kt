@@ -25,6 +25,10 @@ import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -121,8 +125,8 @@ class CourseIslandService : Service() {
 
     /**
      * Rotates the notification ID (and rebuilds MediaSession on legacy ROMs)
-     * whenever a fresh preview or course starts, so OEM islands like ColorOS
-     * Fluid Cloud do not keep the capsule permanently hidden after a prior dismiss.
+     * whenever a fresh preview or course starts, so OEM islands do not keep
+     * the capsule permanently hidden after a prior dismiss.
      */
     private fun prepareFreshPresentation() {
         val previousId = activeNotificationId
@@ -308,10 +312,20 @@ class CourseIslandService : Service() {
 
     @RequiresApi(36)
     private fun buildLiveUpdateNotification(active: CourseIslandActive, onlyAlertOnce: Boolean): Notification {
-        val title = CourseIslandTimeline.truncateTitle(active.entry.courseName)
-        val subtitle = CourseIslandTimeline.formatArtist(active)
+        val rawTitle = CourseIslandTimeline.truncateTitle(active.entry.courseName)
+        val rawSubtitle = CourseIslandTimeline.formatArtist(active)
         val chipText = CourseIslandTimeline.shortChipText(active)
         val coverBitmap = buildCoverBitmap(active)
+
+        // Restore explicit high-contrast white/mint spans for Xiaomi HyperOS / OEM
+        // dark-frosted live cards in Light Mode, where unstyled spans can fall back dark.
+        val styledTitle = SpannableString(rawTitle).apply {
+            setSpan(ForegroundColorSpan(Color.WHITE), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        val styledSubtitle = SpannableString(rawSubtitle).apply {
+            setSpan(ForegroundColorSpan(Color.parseColor("#D6EFEA")), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
 
         val progressMax = 1000
         val progressValue = when (active.phase) {
@@ -340,8 +354,8 @@ class CourseIslandService : Service() {
             .setSmallIcon(R.drawable.ic_island_course)
             .setLargeIcon(coverBitmap)
             .setColor(BRAND_TEAL)
-            .setContentTitle(title)
-            .setContentText(subtitle)
+            .setContentTitle(styledTitle)
+            .setContentText(styledSubtitle)
             .setShortCriticalText(chipText)
             .setContentIntent(contentPendingIntent())
             .setDeleteIntent(dismissPendingIntent())
