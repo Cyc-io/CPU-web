@@ -21,17 +21,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +47,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlin.math.roundToInt
 
 // region Shared rows: every settings sheet uses these, so they read as one set.
@@ -232,12 +238,111 @@ fun ScheduleSettingsSheet(activity: MainActivity, readOnly: Boolean, together: B
                 if (listing) AdjustmentListDialog(activity.schedule, adjustments) { listing = false }
             }
 
+            SettingsSection("上课灵动岛（实验性）")
+            CourseIslandSettingsSection(activity)
+
             SettingsSection("应用外观")
             AppearancePicker(activity.appearance)
 
             SettingsSection("更多")
             SettingsNavRow("桌面课表小组件", onClick = onWidgets)
         }
+    }
+}
+
+/** 上课灵动岛（实验性）：开关、课前提前显示时间、Android 16 实况权限引导与 30 秒真机预览。 */
+@Composable
+private fun CourseIslandSettingsSection(activity: MainActivity) {
+    val island = activity.island
+    val meta = MaterialTheme.colorScheme.onSurfaceVariant
+    val nativeLive = CourseIslandScheduler.supportsNativeLiveUpdates()
+    var resumeTick by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumeTick += 1
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val canPromote = remember(island.enabled, resumeTick) {
+        CourseIslandScheduler.canPostPromotedNotifications(activity)
+    }
+
+    SettingsSwitchRow(
+        title = "开启上课灵动岛",
+        checked = island.enabled,
+        onChange = { checked ->
+            if (checked) {
+                if (activity.hasNotificationPermission()) {
+                    CourseIslandSettings.clearDismissed(activity)
+                    island.updateEnabled(true)
+                    CourseIslandScheduler.sync(activity, activity.schedule)
+                } else {
+                    activity.requestNotificationPermission { granted ->
+                        if (granted) {
+                            CourseIslandSettings.clearDismissed(activity)
+                            island.updateEnabled(true)
+                            CourseIslandScheduler.sync(activity, activity.schedule)
+                        } else {
+                            activity.toast("需要通知权限才能显示上课灵动岛")
+                        }
+                    }
+                }
+            } else {
+                island.updateEnabled(false)
+                CourseIslandScheduler.stopAndCancel(activity, clearDismissed = true)
+            }
+        },
+    )
+    Text("课前提前显示", fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp, bottom = 6.dp))
+    SettingsSegmented(
+        CourseIslandTimeline.LEAD_OPTIONS.map { it.toString() to "$it 分钟" },
+        island.leadMinutes.toString(),
+    ) { value ->
+        val minutes = value.toIntOrNull() ?: return@SettingsSegmented
+        island.updateLeadMinutes(minutes)
+        if (island.enabled) CourseIslandScheduler.sync(activity, activity.schedule)
+    }
+    Text(
+        if (nativeLive) {
+            "当前系统已启用 Android 16 原生实况通知，收起态直接显示教室号或倒计时，不再伪装为媒体播放器。"
+        } else {
+            "通过系统媒体通知在状态栏灵动岛与锁屏展示课前倒计时和上课进度，不会申请音频焦点，不会打断听歌。"
+        },
+        fontSize = 12.sp,
+        lineHeight = 17.sp,
+        color = meta,
+        modifier = Modifier.padding(top = 8.dp, bottom = 10.dp),
+    )
+    if (nativeLive) {
+        SettingsNavRow(
+            title = "实况通知权限",
+            value = if (canPromote) "已开启" else "去开启",
+            valueColor = if (canPromote) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+        ) {
+            CourseIslandScheduler.openPromotedNotificationSettings(activity)
+        }
+        Spacer(Modifier.height(6.dp))
+    }
+    OutlinedButton(
+        onClick = {
+            val launchPreview = {
+                CourseIslandScheduler.startPreview(activity)
+                activity.toast("已启动 30 秒灵动岛预览，请查看状态栏胶囊或锁屏")
+            }
+            if (activity.hasNotificationPermission()) {
+                launchPreview()
+            } else {
+                activity.requestNotificationPermission { granted ->
+                    if (granted) launchPreview()
+                    else activity.toast("需要通知权限才能预览上课灵动岛")
+                }
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text("预览测试 30 秒")
     }
 }
 
@@ -261,7 +366,7 @@ private fun BackgroundChoice(activity: MainActivity) {
     var dark by rememberSaveable { mutableStateOf(style.appearanceDark) }
     var framing by remember { mutableStateOf<Boolean?>(null) }
     // A photo just picked: frame it now.
-    androidx.compose.runtime.LaunchedEffect(activity.backgroundToFrame) {
+    LaunchedEffect(activity.backgroundToFrame) {
         activity.backgroundToFrame?.let {
             dark = it
             framing = it
@@ -292,9 +397,9 @@ private fun BackgroundChoice(activity: MainActivity) {
     }
     if (own != null) SettingsNavRow("调整范围", if ((if (dark) style.darkCrop else style.lightCrop) == null) "整张" else "已裁剪") { framing = dark }
     framing?.let { which ->
-        val original = androidx.compose.runtime.remember(which) { style.originalBackground(which) }
+        val original = remember(which) { style.originalBackground(which) }
         if (original == null) {
-            androidx.compose.runtime.LaunchedEffect(which) { framing = null }
+            LaunchedEffect(which) { framing = null }
         } else {
             BackgroundCropEditor(original, if (which) style.darkCrop else style.lightCrop,
                 onDone = { crop ->

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="60"
+    android:viewportHeight="60">
+    <!-- Monochrome 药大拾间 mark (bars + tick traced from ic_launcher_foreground),
+         centered with breathing room for status bar & left live-update icon circle. -->
+    <group
+        android:translateX="-29.75"
+        android:translateY="-24.625">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M39.2,38.75 L68.55,38.75 A1.2,1.2 0 0 1 69.75,39.95 L69.75,42.05 A1.2,1.2 0 0 1 68.55,43.25 L39.2,43.25 A1.2,1.2 0 0 1 38,42.05 L38,39.95 A1.2,1.2 0 0 1 39.2,38.75 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M39.2,49.5 L68.55,49.5 A1.2,1.2 0 0 1 69.75,50.7 L69.75,52.8 A1.2,1.2 0 0 1 68.55,54 L39.2,54 A1.2,1.2 0 0 1 38,52.8 L38,50.7 A1.2,1.2 0 0 1 39.2,49.5 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M39.2,60.25 L56.3,60.25 A1.2,1.2 0 0 1 57.5,61.45 L57.5,63.8 A1.2,1.2 0 0 1 56.3,65 L39.2,65 A1.2,1.2 0 0 1 38,63.8 L38,61.45 A1.2,1.2 0 0 1 39.2,60.25 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M77.8,51.5 L81.5,55 L69.5,70.5 L61.25,62.5 L64.75,59 L69.25,63.5 Z" />
+    </group>
+</vector>
