@@ -13,6 +13,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Icon
 import android.os.Build
@@ -33,6 +35,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.media.app.NotificationCompat as MediaNotificationCompat
+import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -40,8 +43,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * Foreground service presenting the active or upcoming class:
  * - On Android 16 (API 36+): uses native Live Updates (ProgressStyle +
  *   shortCriticalText + requestPromotedOngoing) styled after the iOS
- *   Dynamic Island (compact MM:SS countdown on the capsule, transparent
- *   two-line teal countdown on the right of the expanded card).
+ *   Dynamic Island, plus experimental Xiaomi HyperOS Focus Notification
+ *   extras (`miui.focus.param` / `miui.focus.pics`) carrying the rounded
+ *   color launcher icon.
  * - On Android 15 and below: falls back to MediaStyle with the same countdown.
  *
  * Strictly never requests AudioFocus and never plays any real or silent audio.
@@ -55,6 +59,7 @@ class CourseIslandService : Service() {
     private var pendingCancelNotificationId: Int? = null
     private var pendingFreshAlert = true
     private var trackerDotBitmap: Bitmap? = null
+    private var roundedLauncherBitmap: Bitmap? = null
 
     private val tickRunnable = Runnable { onTick() }
 
@@ -123,6 +128,8 @@ class CourseIslandService : Service() {
         releaseMediaSession()
         trackerDotBitmap?.recycle()
         trackerDotBitmap = null
+        roundedLauncherBitmap?.recycle()
+        roundedLauncherBitmap = null
         inForeground = false
         isPreviewActive = false
         isRunning = false
@@ -412,6 +419,140 @@ class CourseIslandService : Service() {
         return bitmap
     }
 
+    /**
+     * Loads the full-color launcher icon and clips it into a rounded square
+     * for Xiaomi HyperOS Focus Notification (`miui.focus.pics`).
+     */
+    private fun getOrCreateRoundedLauncherBitmap(): Bitmap? {
+        roundedLauncherBitmap?.takeIf { !it.isRecycled }?.let { return it }
+        val drawable = runCatching {
+            ContextCompat.getDrawable(this, R.mipmap.ic_launcher) ?: packageManager.getApplicationIcon(applicationInfo)
+        }.getOrNull() ?: return null
+
+        val size = 256
+        val rawBitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val rawCanvas = Canvas(rawBitmap)
+        drawable.setBounds(0, 0, size, size)
+        drawable.draw(rawCanvas)
+
+        val clipped = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(clipped)
+        val clipPath = Path().apply {
+            addRoundRect(RectF(0f, 0f, size.toFloat(), size.toFloat()), 56f, 56f, Path.Direction.CW)
+        }
+        canvas.clipPath(clipPath)
+        canvas.drawBitmap(rawBitmap, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG))
+        if (!rawBitmap.isRecycled) rawBitmap.recycle()
+
+        roundedLauncherBitmap = clipped
+        return clipped
+    }
+
+    /**
+     * Attaches Xiaomi HyperOS Focus Notification / Super Island extras
+     * (`miui.focus.param` + `miui.focus.pics`) carrying the rounded color app icon.
+     * Non-Xiaomi ROMs and non-whitelisted devices safely ignore these extras and
+     * fall back to the standard Android 16 ProgressStyle Live Update card.
+     */
+    private fun attachXiaomiFocusExtras(
+        extras: Bundle,
+        active: CourseIslandActive,
+        rawTitle: String,
+        rawSubtitle: String,
+        chipText: String,
+        progressPercent: Int,
+    ) {
+        val appIconBitmap = getOrCreateRoundedLauncherBitmap() ?: return
+        val statusLabel = when (active.phase) {
+            CourseIslandPhase.UPCOMING -> "距上课"
+            CourseIslandPhase.IN_CLASS -> "距下课"
+            CourseIslandPhase.ENDED -> "已下课"
+        }
+
+        val picKey = "miui.focus.pic_app"
+        val picsBundle = Bundle().apply {
+            putParcelable(picKey, Icon.createWithBitmap(appIconBitmap))
+        }
+
+        val picInfo = JSONObject().apply {
+            put("type", 1)
+            put("pic", picKey)
+        }
+
+        val baseInfo = JSONObject().apply {
+            put("type", 1)
+            put("title", rawTitle)
+            put("content", rawSubtitle)
+            put("subTitle", statusLabel)
+            put("extraTitle", chipText)
+            put("colorExtraTitle", "#0D9488")
+            put("colorExtraTitleDark", "#2DD4BF")
+            put("showDivider", false)
+        }
+
+        val progressInfo = JSONObject().apply {
+            put("progress", progressPercent.coerceIn(0, 100))
+            put("colorProgress", "#14B8A6")
+            put("colorProgressEnd", "#0F8F7F")
+        }
+
+        val bigIslandArea = JSONObject().apply {
+            put(
+                "imageTextInfoLeft",
+                JSONObject().apply {
+                    put("type", 1)
+                    put("picInfo", JSONObject(picInfo.toString()))
+                    put(
+                        "textInfo",
+                        JSONObject().apply {
+                            put("title", rawTitle)
+                        },
+                    )
+                },
+            )
+            put(
+                "textInfo",
+                JSONObject().apply {
+                    put("title", chipText)
+                    put("narrowFont", true)
+                    put("showHighlightColor", true)
+                },
+            )
+        }
+
+        val smallIslandArea = JSONObject().apply {
+            put("picInfo", JSONObject(picInfo.toString()))
+        }
+
+        val paramIsland = JSONObject().apply {
+            put("islandProperty", 1)
+            put("highlightColor", "#14B8A6")
+            put("bigIslandArea", bigIslandArea)
+            put("smallIslandArea", smallIslandArea)
+        }
+
+        val paramV2 = JSONObject().apply {
+            put("protocol", 1)
+            put("enableFloat", false)
+            put("updatable", true)
+            put("ticker", "$rawTitle · $chipText")
+            put("tickerPic", picKey)
+            put("aodTitle", rawTitle)
+            put("aodPic", picKey)
+            put("picInfo", picInfo)
+            put("baseInfo", baseInfo)
+            put("progressInfo", progressInfo)
+            put("param_island", paramIsland)
+        }
+
+        val root = JSONObject().apply {
+            put("param_v2", paramV2)
+        }
+
+        extras.putString("miui.focus.param", root.toString())
+        extras.putBundle("miui.focus.pics", picsBundle)
+    }
+
     @RequiresApi(36)
     private fun buildLiveUpdateNotification(active: CourseIslandActive, onlyAlertOnce: Boolean): Notification {
         val rawTitle = CourseIslandTimeline.truncateTitle(active.entry.courseName)
@@ -430,6 +571,7 @@ class CourseIslandService : Service() {
             }
             CourseIslandPhase.ENDED -> progressMax
         }
+        val progressPercent = (progressValue * 100) / progressMax
 
         val progressStyle = Notification.ProgressStyle()
             .setStyledByProgress(true)
@@ -442,6 +584,7 @@ class CourseIslandService : Service() {
         val extras = Bundle().apply {
             putBoolean("android.requestPromotedOngoing", true)
         }
+        attachXiaomiFocusExtras(extras, active, rawTitle, rawSubtitle, chipText, progressPercent)
 
         return Notification.Builder(this, LIVE_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_island_course)
