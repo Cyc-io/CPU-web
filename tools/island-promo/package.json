@@ -1,0 +1,24 @@
+{
+  "name": "cpu-course-live-promo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Remotion 9:16 promo video template for 药大拾间 Android「上课实况」using real-device footage",
+  "scripts": {
+    "scan": "node scripts/scan-footage.mjs",
+    "prestudio": "npm run scan",
+    "studio": "remotion studio",
+    "prerender": "npm run scan",
+    "render": "remotion render CourseLivePromo out/course-live-promo.mp4 --codec=h264 --crf=18",
+    "render:fast": "remotion render CourseLivePromo out/course-live-promo.mp4 --codec=h264 --crf=22 --fps=30"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.242",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "remotion": "^4.0.242"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "typescript": "^5.6.3"
+  }
+}
