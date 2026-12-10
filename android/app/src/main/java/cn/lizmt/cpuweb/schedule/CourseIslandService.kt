@@ -1,12 +1,16 @@
 package cn.lizmt.cpuweb.schedule
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -41,11 +45,12 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Foreground service presenting the active or upcoming class:
  * - On Android 16 (API 36+): uses native Live Updates (ProgressStyle +
- *   shortCriticalText + requestPromotedOngoing) with phase-aware icons on the
- *   left (hourglass pre-class, open book in-class), clean course/room text in
- *   the center, and a transparent right-aligned countdown (`setLargeIcon`) so
- *   the lock screen (where OEMs show the app icon on the left) never shows
- *   duplicate app logos or duplicate timers.
+ *   shortCriticalText + requestPromotedOngoing) with phase-aware colors &
+ *   icons (amber hourglass pre-class, teal open book in-class, emerald mint
+ *   in the final 5 minutes), a mid-class break marker for double-period
+ *   classes, and a pill-framed right-aligned transparent countdown.
+ * - Survives Doze / screen-off via backup transition alarms, screen-on
+ *   refresh receiver, and START_STICKY local-schedule self-recovery.
  * - On Android 15 and below: falls back to MediaStyle with the static rounded
  *   app icon and time-range subtitle.
  *
@@ -59,11 +64,38 @@ class CourseIslandService : Service() {
     private var activeNotificationId: Int = NOTIFICATION_ID_BASE
     private var pendingCancelNotificationId: Int? = null
     private var pendingFreshAlert = true
-    private var trackerDotBitmap: Bitmap? = null
+    private val trackerDotBitmaps = HashMap<Int, Bitmap>()
     private var roundedLauncherBitmap: Bitmap? = null
     private var roundedLauncherIcon: Icon? = null
+    private var screenReceiverRegistered = false
 
     private val tickRunnable = Runnable { onTick() }
+
+    private val screenWakeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action == Intent.ACTION_SCREEN_ON || action == Intent.ACTION_USER_PRESENT) {
+                if (currentEntry != null) onTick()
+            }
+        }
+    }
+
+    private data class IslandPalette(
+        val progressAccent: Int,
+        val progressAccentHex: String,
+        val progressEndHex: String,
+        val iconBg: Int,
+        val titleLight: Int,
+        val subtitleLight: Int,
+        val labelLight: Int,
+        val timerLight: Int,
+        val labelDark: Int,
+        val timerDark: Int,
+        val pillBgLight: Int,
+        val pillBgDark: Int,
+        val extraTitleLightHex: String,
+        val extraTitleDarkHex: String,
+    )
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -71,6 +103,7 @@ class CourseIslandService : Service() {
         super.onCreate()
         isRunning = true
         ensureChannels()
+        registerScreenWakeReceiver()
         if (!useNativeLiveUpdates()) {
             initMediaSession()
         }
@@ -109,17 +142,22 @@ class CourseIslandService : Service() {
                     renderAndSchedule(System.currentTimeMillis())
                 } else if (currentEntry != null) {
                     renderAndSchedule(System.currentTimeMillis())
-                } else {
+                } else if (!restoreActiveFromLocal()) {
                     tearDown(rescheduleNext = true)
+                    return START_NOT_STICKY
                 }
-                return START_NOT_STICKY
+                return START_STICKY
             }
             else -> {
+                // System restarted a sticky service with a null intent after killing it in background.
                 if (currentEntry != null) {
                     renderAndSchedule(System.currentTimeMillis())
-                } else {
-                    tearDown(rescheduleNext = true)
+                    return START_STICKY
                 }
+                if (restoreActiveFromLocal()) {
+                    return START_STICKY
+                }
+                tearDown(rescheduleNext = true)
                 return START_NOT_STICKY
             }
         }
@@ -127,9 +165,10 @@ class CourseIslandService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(tickRunnable)
+        unregisterScreenWakeReceiver()
         releaseMediaSession()
-        trackerDotBitmap?.recycle()
-        trackerDotBitmap = null
+        trackerDotBitmaps.values.forEach { if (!it.isRecycled) it.recycle() }
+        trackerDotBitmaps.clear()
         roundedLauncherIcon = null
         roundedLauncherBitmap?.recycle()
         roundedLauncherBitmap = null
@@ -137,6 +176,50 @@ class CourseIslandService : Service() {
         isPreviewActive = false
         isRunning = false
         super.onDestroy()
+    }
+
+    private fun registerScreenWakeReceiver() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(this, screenWakeReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            screenReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterScreenWakeReceiver() {
+        if (!screenReceiverRegistered) return
+        runCatching { unregisterReceiver(screenWakeReceiver) }
+        screenReceiverRegistered = false
+    }
+
+    private fun restoreActiveFromLocal(): Boolean {
+        if (!CourseIslandSettings.isEnabled(this) || !CourseIslandScheduler.hasNotificationPermission(this)) {
+            return false
+        }
+        val now = System.currentTimeMillis()
+        val entries = CourseIslandScheduler.loadEntries(this)
+        val dismissed = CourseIslandSettings.activeDismissedIds(this, now)
+        val decision = CourseIslandTimeline.resolve(
+            entries,
+            now,
+            CourseIslandSettings.leadMinutes(this),
+            dismissed,
+        )
+        if (decision.nextWakeMillis != null) {
+            CourseIslandScheduler.scheduleWakeAlarm(this, decision.nextWakeMillis)
+        } else {
+            CourseIslandScheduler.cancelAlarm(this)
+        }
+        val active = decision.active ?: return false
+        currentEntry = active.entry
+        isPreviewActive = false
+        prepareFreshPresentation()
+        renderAndSchedule(now)
+        return true
     }
 
     private fun useNativeLiveUpdates(): Boolean = Build.VERSION.SDK_INT >= 36
@@ -196,7 +279,7 @@ class CourseIslandService : Service() {
         val entry = currentEntry
         val now = System.currentTimeMillis()
         if (entry == null) {
-            tearDown(rescheduleNext = true)
+            if (!restoreActiveFromLocal()) tearDown(rescheduleNext = true)
             return
         }
         if (entry.isPreview) {
@@ -297,12 +380,32 @@ class CourseIslandService : Service() {
 
         postForegroundNotification(active)
 
+        if (!entry.isPreview) {
+            // Arm a Doze-proof backup wakeup for the exact phase boundary (class start or end).
+            CourseIslandScheduler.scheduleTransitionAlarm(this, active.nextTransitionMillis)
+        }
+
         val delayMs = if (useNativeLiveUpdates()) {
             CourseIslandTimeline.liveUpdateRefreshDelayMillis(active, nowMillis)
         } else {
             CourseIslandTimeline.nextRefreshDelayMillis(active, nowMillis)
         }
         handler.postDelayed(tickRunnable, delayMs.coerceAtLeast(100L))
+    }
+
+    private fun resolvedForegroundServiceType(): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && useNativeLiveUpdates()) {
+            val hasSpecialUse = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.FOREGROUND_SERVICE_SPECIAL_USE,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasSpecialUse) return ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        } else {
+            0
+        }
     }
 
     private fun postForegroundNotification(active: CourseIslandActive) {
@@ -315,15 +418,23 @@ class CourseIslandService : Service() {
         }
         pendingFreshAlert = false
 
+        val primaryType = resolvedForegroundServiceType()
         val started = runCatching {
-            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            } else {
-                0
-            }
-            ServiceCompat.startForeground(this, activeNotificationId, notification, fgsType)
+            ServiceCompat.startForeground(this, activeNotificationId, notification, primaryType)
             inForeground = true
-        }.isSuccess
+        }.isSuccess || (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                primaryType != ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK &&
+                runCatching {
+                    ServiceCompat.startForeground(
+                        this,
+                        activeNotificationId,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                    )
+                    inForeground = true
+                }.isSuccess
+            )
         if (!started) {
             val manager = getSystemService(NotificationManager::class.java)
             runCatching { manager?.notify(activeNotificationId, notification) }
@@ -338,6 +449,12 @@ class CourseIslandService : Service() {
 
     private fun isNightMode(): Boolean =
         (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+    private fun paletteFor(active: CourseIslandActive): IslandPalette = when {
+        active.phase == CourseIslandPhase.UPCOMING -> PALETTE_UPCOMING
+        CourseIslandTimeline.isEndingSoon(active) -> PALETTE_ENDING_SOON
+        else -> PALETTE_IN_CLASS
+    }
 
     private fun styleLiveText(raw: String, lightModeColor: Int, bold: Boolean): CharSequence {
         if (raw.isEmpty() || isNightMode()) {
@@ -360,54 +477,70 @@ class CourseIslandService : Service() {
     }
 
     /**
-     * Draws a transparent right-aligned two-line teal countdown
-     * ("距下课" / "距上课" + compact tabular timer) so it pairs cleanly with
-     * the system app icon on the lock screen and the hourglass/book icon on
-     * the expanded Live Update card without duplicating timers.
+     * Draws a refined, transparent right-aligned countdown:
+     * - Top: phase-colored translucent rounded pill ("距上课" / "距下课" / "即将下课")
+     * - Bottom: crisp tabular bold timer optically aligned to the pill's right edge
      */
-    private fun buildRightCountdownBitmap(active: CourseIslandActive): Bitmap {
+    private fun buildRightCountdownBitmap(active: CourseIslandActive, palette: IslandPalette): Bitmap {
         val size = 240
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
         val night = isNightMode()
-        val labelColor = if (night) IOS_LABEL_TEAL_DARK else IOS_LABEL_TEAL_LIGHT
-        val timerColor = if (night) IOS_TIMER_TEAL_DARK else IOS_TIMER_TEAL_LIGHT
+        val labelColor = if (night) palette.labelDark else palette.labelLight
+        val timerColor = if (night) palette.timerDark else palette.timerLight
+        val pillBgColor = if (night) palette.pillBgDark else palette.pillBgLight
 
-        val statusLabel = when (active.phase) {
-            CourseIslandPhase.UPCOMING -> "距上课"
-            CourseIslandPhase.IN_CLASS -> "距下课"
-            CourseIslandPhase.ENDED -> "已下课"
+        val statusLabel = when {
+            active.phase == CourseIslandPhase.UPCOMING -> "距上课"
+            active.phase == CourseIslandPhase.ENDED -> "已下课"
+            CourseIslandTimeline.isEndingSoon(active) -> "即将下课"
+            else -> "距下课"
         }
         val timerText = CourseIslandTimeline.formatHeroTimer(active)
 
-        val rightX = size - 8f
-        val maxWidth = size - 16f
+        val rightX = size - 6f
+        val maxWidth = size - 12f
 
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = labelColor
-            textAlign = Paint.Align.RIGHT
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-            textSize = 42f
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = 32f
+            letterSpacing = 0.04f
         }
+        val labelTextWidth = labelPaint.measureText(statusLabel)
+        val pillPadH = 18f
+        val pillHeight = 48f
+        val pillWidth = (labelTextWidth + pillPadH * 2f).coerceAtMost(maxWidth)
+        val pillCenterY = size * 0.28f
+        val pillRect = RectF(
+            rightX - pillWidth,
+            pillCenterY - pillHeight / 2f,
+            rightX,
+            pillCenterY + pillHeight / 2f,
+        )
+        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = pillBgColor
+        }
+        canvas.drawRoundRect(pillRect, pillHeight / 2f, pillHeight / 2f, pillPaint)
+
+        val labelBaseline = pillCenterY - (labelPaint.descent() + labelPaint.ascent()) / 2f
+        canvas.drawText(statusLabel, pillRect.centerX(), labelBaseline, labelPaint)
 
         val timerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = timerColor
             textAlign = Paint.Align.RIGHT
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             fontFeatureSettings = "tnum"
-            textSize = 84f
+            textSize = 86f
         }
         while (timerPaint.measureText(timerText) > maxWidth && timerPaint.textSize > 44f) {
             timerPaint.textSize -= 2f
         }
 
-        val labelCenterY = size * 0.34f
-        val timerCenterY = size * 0.66f
-        val labelBaseline = labelCenterY - (labelPaint.descent() + labelPaint.ascent()) / 2f
+        val timerCenterY = size * 0.69f
         val timerBaseline = timerCenterY - (timerPaint.descent() + timerPaint.ascent()) / 2f
-
-        canvas.drawText(statusLabel, rightX, labelBaseline, labelPaint)
         canvas.drawText(timerText, rightX, timerBaseline, timerPaint)
 
         return bitmap
@@ -451,6 +584,7 @@ class CourseIslandService : Service() {
     private fun attachXiaomiFocusExtras(
         extras: Bundle,
         active: CourseIslandActive,
+        palette: IslandPalette,
         rawTitle: String,
         rawSubtitle: String,
         chipText: String,
@@ -459,10 +593,11 @@ class CourseIslandService : Service() {
         val appIcon = roundedLauncherIcon ?: getOrCreateRoundedLauncherBitmap()?.let {
             Icon.createWithBitmap(it).also { icon -> roundedLauncherIcon = icon }
         } ?: return
-        val statusLabel = when (active.phase) {
-            CourseIslandPhase.UPCOMING -> "距上课"
-            CourseIslandPhase.IN_CLASS -> "距下课"
-            CourseIslandPhase.ENDED -> "已下课"
+        val statusLabel = when {
+            active.phase == CourseIslandPhase.UPCOMING -> "距上课"
+            active.phase == CourseIslandPhase.ENDED -> "已下课"
+            CourseIslandTimeline.isEndingSoon(active) -> "即将下课"
+            else -> "距下课"
         }
 
         val picKey = "miui.focus.pic_app"
@@ -481,15 +616,15 @@ class CourseIslandService : Service() {
             put("content", rawSubtitle)
             put("subTitle", statusLabel)
             put("extraTitle", chipText)
-            put("colorExtraTitle", "#0D9488")
-            put("colorExtraTitleDark", "#2DD4BF")
+            put("colorExtraTitle", palette.extraTitleLightHex)
+            put("colorExtraTitleDark", palette.extraTitleDarkHex)
             put("showDivider", false)
         }
 
         val progressInfo = JSONObject().apply {
             put("progress", progressPercent.coerceIn(0, 100))
-            put("colorProgress", "#14B8A6")
-            put("colorProgressEnd", "#0F8F7F")
+            put("colorProgress", palette.progressAccentHex)
+            put("colorProgressEnd", palette.progressEndHex)
         }
 
         val bigIslandArea = JSONObject().apply {
@@ -522,7 +657,7 @@ class CourseIslandService : Service() {
 
         val paramIsland = JSONObject().apply {
             put("islandProperty", 1)
-            put("highlightColor", "#14B8A6")
+            put("highlightColor", palette.progressAccentHex)
             put("bigIslandArea", bigIslandArea)
             put("smallIslandArea", smallIslandArea)
         }
@@ -551,13 +686,14 @@ class CourseIslandService : Service() {
 
     @RequiresApi(36)
     private fun buildLiveUpdateNotification(active: CourseIslandActive, onlyAlertOnce: Boolean): Notification {
+        val palette = paletteFor(active)
         val rawTitle = CourseIslandTimeline.truncateTitle(active.entry.courseName)
         val rawSubtitle = CourseIslandTimeline.formatArtist(active)
         val chipText = CourseIslandTimeline.shortChipText(active)
-        val countdownBitmap = buildRightCountdownBitmap(active)
+        val countdownBitmap = buildRightCountdownBitmap(active, palette)
 
-        val styledTitle = styleLiveText(rawTitle, LIGHT_MODE_TITLE_TEAL, bold = true)
-        val styledSubtitle = styleLiveText(rawSubtitle, LIGHT_MODE_SUBTITLE_TEAL, bold = false)
+        val styledTitle = styleLiveText(rawTitle, palette.titleLight, bold = true)
+        val styledSubtitle = styleLiveText(rawSubtitle, palette.subtitleLight, bold = false)
 
         val progressMax = 1000
         val progressValue = when (active.phase) {
@@ -572,20 +708,28 @@ class CourseIslandService : Service() {
         val progressStyle = Notification.ProgressStyle()
             .setStyledByProgress(true)
             .setProgress(progressValue)
-            .setProgressTrackerIcon(Icon.createWithBitmap(getOrCreateTrackerDotBitmap()))
-            .addProgressSegment(
-                Notification.ProgressStyle.Segment(progressMax).setColor(BRAND_TEAL_BRIGHT),
+            .setProgressTrackerIcon(Icon.createWithBitmap(getOrCreateTrackerDotBitmap(palette.progressAccent)))
+
+        if (active.phase == CourseIslandPhase.IN_CLASS && CourseIslandTimeline.hasMidBreakPoint(active.entry)) {
+            progressStyle
+                .addProgressSegment(Notification.ProgressStyle.Segment(500).setColor(palette.progressAccent))
+                .addProgressSegment(Notification.ProgressStyle.Segment(500).setColor(palette.progressAccent))
+                .addProgressPoint(Notification.ProgressStyle.Point(500).setColor(Color.WHITE))
+        } else {
+            progressStyle.addProgressSegment(
+                Notification.ProgressStyle.Segment(progressMax).setColor(palette.progressAccent),
             )
+        }
 
         val extras = Bundle().apply {
             putBoolean("android.requestPromotedOngoing", true)
         }
-        attachXiaomiFocusExtras(extras, active, rawTitle, rawSubtitle, chipText, progressPercent)
+        attachXiaomiFocusExtras(extras, active, palette, rawTitle, rawSubtitle, chipText, progressPercent)
 
         return Notification.Builder(this, LIVE_CHANNEL_ID)
             .setSmallIcon(smallIconResFor(active.phase))
             .setLargeIcon(countdownBitmap)
-            .setColor(BRAND_TEAL_ICON_BG)
+            .setColor(palette.iconBg)
             .setContentTitle(styledTitle)
             .setContentText(styledSubtitle)
             .setShortCriticalText(chipText)
@@ -607,6 +751,7 @@ class CourseIslandService : Service() {
             mediaSession
         } ?: return null
 
+        val palette = paletteFor(active)
         val title = CourseIslandTimeline.truncateTitle(active.entry.courseName)
         val artist = CourseIslandTimeline.formatLegacyArtist(active)
         val durationMs = active.entry.durationMillis
@@ -637,7 +782,7 @@ class CourseIslandService : Service() {
         return NotificationCompat.Builder(this, LEGACY_CHANNEL_ID)
             .setSmallIcon(smallIconResFor(active.phase))
             .apply { if (appBitmap != null) setLargeIcon(appBitmap) }
-            .setColor(BRAND_TEAL_ICON_BG)
+            .setColor(palette.iconBg)
             .setContentTitle(title)
             .setContentText(artist)
             .setContentIntent(contentPendingIntent())
@@ -679,23 +824,23 @@ class CourseIslandService : Service() {
         )
     }
 
-    /** Crisp white/teal glowing dot for the ProgressStyle tracker indicator (cached). */
-    private fun getOrCreateTrackerDotBitmap(): Bitmap {
-        trackerDotBitmap?.takeIf { !it.isRecycled }?.let { return it }
+    /** Crisp white/phase-tinted dot for the ProgressStyle tracker indicator (cached per accent color). */
+    private fun getOrCreateTrackerDotBitmap(accentColor: Int): Bitmap {
+        trackerDotBitmaps[accentColor]?.takeIf { !it.isRecycled }?.let { return it }
         val size = 36
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val cx = size / 2f
         val cy = size / 2f
         val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = BRAND_TEAL_BRIGHT
+            color = accentColor
         }
         val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
         }
         canvas.drawCircle(cx, cy, size * 0.44f, ringPaint)
-        canvas.drawCircle(cx, cy, size * 0.28f, corePaint)
-        trackerDotBitmap = bitmap
+        canvas.drawCircle(cx, cy, size * 0.26f, corePaint)
+        trackerDotBitmaps[accentColor] = bitmap
         return bitmap
     }
 
@@ -709,6 +854,7 @@ class CourseIslandService : Service() {
 
     private fun tearDown(rescheduleNext: Boolean) {
         handler.removeCallbacks(tickRunnable)
+        CourseIslandScheduler.cancelTransitionAlarm(this)
         currentEntry = null
         isPreviewActive = false
         releaseMediaSession()
@@ -779,15 +925,57 @@ class CourseIslandService : Service() {
     }
 
     companion object {
-        // Unified 药大拾间 teal palette (matches widget_accent #0F8F7F & app icon).
-        private val BRAND_TEAL_BRIGHT = Color.parseColor("#14B8A6")
-        private val BRAND_TEAL_ICON_BG = Color.parseColor("#0B786B")
-        private val LIGHT_MODE_TITLE_TEAL = Color.parseColor("#14B8A6")
-        private val LIGHT_MODE_SUBTITLE_TEAL = Color.parseColor("#45B8AC")
-        private val IOS_LABEL_TEAL_LIGHT = Color.parseColor("#0F8F7F")
-        private val IOS_TIMER_TEAL_LIGHT = Color.parseColor("#14B8A6")
-        private val IOS_LABEL_TEAL_DARK = Color.parseColor("#5EEAD4")
-        private val IOS_TIMER_TEAL_DARK = Color.parseColor("#2DD4BF")
+        // Phase-aware palettes (every iconBg keeps relative luminance < 0.179 so Android tints smallIcon pure WHITE).
+        private val PALETTE_UPCOMING = IslandPalette(
+            progressAccent = Color.parseColor("#F59E0B"),
+            progressAccentHex = "#F59E0B",
+            progressEndHex = "#D97706",
+            iconBg = Color.parseColor("#B45309"),
+            titleLight = Color.parseColor("#D97706"),
+            subtitleLight = Color.parseColor("#B45309"),
+            labelLight = Color.parseColor("#B45309"),
+            timerLight = Color.parseColor("#D97706"),
+            labelDark = Color.parseColor("#FDE68A"),
+            timerDark = Color.parseColor("#FBBF24"),
+            pillBgLight = Color.argb(34, 245, 158, 11),
+            pillBgDark = Color.argb(46, 251, 191, 36),
+            extraTitleLightHex = "#D97706",
+            extraTitleDarkHex = "#FBBF24",
+        )
+
+        private val PALETTE_IN_CLASS = IslandPalette(
+            progressAccent = Color.parseColor("#14B8A6"),
+            progressAccentHex = "#14B8A6",
+            progressEndHex = "#0F8F7F",
+            iconBg = Color.parseColor("#0D8072"),
+            titleLight = Color.parseColor("#0F8F7F"),
+            subtitleLight = Color.parseColor("#3F9E94"),
+            labelLight = Color.parseColor("#0F766E"),
+            timerLight = Color.parseColor("#0D9488"),
+            labelDark = Color.parseColor("#99F6E4"),
+            timerDark = Color.parseColor("#2DD4BF"),
+            pillBgLight = Color.argb(30, 20, 184, 166),
+            pillBgDark = Color.argb(44, 45, 212, 191),
+            extraTitleLightHex = "#0D9488",
+            extraTitleDarkHex = "#2DD4BF",
+        )
+
+        private val PALETTE_ENDING_SOON = IslandPalette(
+            progressAccent = Color.parseColor("#10B981"),
+            progressAccentHex = "#10B981",
+            progressEndHex = "#059669",
+            iconBg = Color.parseColor("#047857"),
+            titleLight = Color.parseColor("#059669"),
+            subtitleLight = Color.parseColor("#34A882"),
+            labelLight = Color.parseColor("#047857"),
+            timerLight = Color.parseColor("#059669"),
+            labelDark = Color.parseColor("#A7F3D0"),
+            timerDark = Color.parseColor("#34D399"),
+            pillBgLight = Color.argb(32, 16, 185, 129),
+            pillBgDark = Color.argb(46, 52, 211, 153),
+            extraTitleLightHex = "#059669",
+            extraTitleDarkHex = "#34D399",
+        )
 
         private const val LIVE_CHANNEL_ID = "course_island_live_v1"
         private const val LEGACY_CHANNEL_ID = "course_island_media"

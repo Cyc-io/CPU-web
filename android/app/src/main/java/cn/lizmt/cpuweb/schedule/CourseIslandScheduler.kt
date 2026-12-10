@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -65,6 +66,8 @@ object CourseIslandTimeline {
     const val DEFAULT_LEAD_MINUTES = 15
     const val MAX_TITLE_LENGTH = 14
     const val PREVIEW_DURATION_MS = 30_000L
+    const val ENDING_SOON_THRESHOLD_MS = 5 * 60_000L
+    const val MID_BREAK_MIN_DURATION_MS = 80 * 60_000L
 
     fun normalizeLeadMinutes(minutes: Int): Int =
         if (minutes in LEAD_OPTIONS) minutes else DEFAULT_LEAD_MINUTES
@@ -166,6 +169,16 @@ object CourseIslandTimeline {
         active.phase != CourseIslandPhase.ENDED &&
             (active.entry.isPreview || remainingMillisOf(active) <= 60_000L)
 
+    /** True during the final 5 minutes of a real class so the UI can shift to an "almost done" mint tone. */
+    fun isEndingSoon(active: CourseIslandActive): Boolean =
+        active.phase == CourseIslandPhase.IN_CLASS &&
+            !active.entry.isPreview &&
+            remainingMillisOf(active) in 1L..ENDING_SOON_THRESHOLD_MS
+
+    /** True for double-period classes (>= 80 min) where a midpoint marker hints at the mid-class break. */
+    fun hasMidBreakPoint(entry: CourseIslandEntry): Boolean =
+        !entry.isPreview && entry.durationMillis >= MID_BREAK_MIN_DURATION_MS
+
     /**
      * Refresh cadence for Android 16 Live Updates ProgressStyle:
      * - 1s cadence during the 30s preview or the final 60 seconds before start/end
@@ -240,7 +253,7 @@ object CourseIslandTimeline {
 
     /**
      * Formats a clean secondary line ("A101 · 08:00–09:40") without duplicating
-     * the live Chronometer countdown shown next to the title.
+     * the live countdown shown on the right.
      */
     fun formatArtist(active: CourseIslandActive): String {
         val room = active.entry.location.trim()
@@ -427,12 +440,12 @@ class CourseIslandSettings(context: Context) {
     )
         private set
 
-    fun updateEnabled(on: Boolean) {
+    fun setEnabled(on: Boolean) {
         enabled = on
         prefs.edit().putBoolean(KEY_ENABLED, on).apply()
     }
 
-    fun updateLeadMinutes(minutes: Int) {
+    fun setLeadMinutes(minutes: Int) {
         val normalized = CourseIslandTimeline.normalizeLeadMinutes(minutes)
         leadMinutes = normalized
         prefs.edit().putInt(KEY_LEAD_MINUTES, normalized).apply()
@@ -507,11 +520,12 @@ class CourseIslandSettings(context: Context) {
 
 /**
  * Coordinates foreground syncs (resume, timetable refresh, settings change)
- * and AlarmManager wakeups for upcoming class windows.
+ * and AlarmManager wakeups for upcoming class windows and phase transitions.
  */
 object CourseIslandScheduler {
     const val ACTION_WAKE = "cn.lizmt.cpuweb.schedule.COURSE_ISLAND_WAKE"
     private const val ALARM_REQUEST_CODE = 4201
+    private const val TRANSITION_ALARM_REQUEST_CODE = 4204
     private const val ACTION_MANAGE_APP_PROMOTED_NOTIFICATIONS = "android.settings.MANAGE_APP_PROMOTED_NOTIFICATIONS"
 
     fun supportsNativeLiveUpdates(): Boolean = Build.VERSION.SDK_INT >= 36
@@ -542,6 +556,44 @@ object CourseIslandScheduler {
         }
     }
 
+    fun canScheduleExactAlarms(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val alarms = context.applicationContext.getSystemService(AlarmManager::class.java) ?: return false
+        return runCatching { alarms.canScheduleExactAlarms() }.getOrDefault(false)
+    }
+
+    fun openExactAlarmSettings(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                data = Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(intent) }.isSuccess) return
+        }
+        val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.parse("package:${context.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(fallback) }
+    }
+
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        val power = context.applicationContext.getSystemService(PowerManager::class.java) ?: return false
+        return runCatching { power.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(false)
+    }
+
+    fun openBatteryOptimizationSettings(context: Context) {
+        val request = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:${context.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(request) }.isSuccess) return
+        val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(fallback) }
+    }
+
     /** Evaluates current schedule state, updates/stops the service, and arms the next alarm. */
     fun sync(
         context: Context,
@@ -551,6 +603,7 @@ object CourseIslandScheduler {
         val appContext = context.applicationContext
         if (!CourseIslandSettings.isEnabled(appContext)) {
             cancelAlarm(appContext)
+            cancelTransitionAlarm(appContext)
             if (CourseIslandService.isRunning && !CourseIslandService.isPreviewActive) {
                 CourseIslandService.stop(appContext)
             }
@@ -558,6 +611,7 @@ object CourseIslandScheduler {
         }
         if (!hasNotificationPermission(appContext)) {
             cancelAlarm(appContext)
+            cancelTransitionAlarm(appContext)
             if (CourseIslandService.isRunning && !CourseIslandService.isPreviewActive) {
                 CourseIslandService.stop(appContext)
             }
@@ -595,6 +649,7 @@ object CourseIslandScheduler {
     fun stopAndCancel(context: Context, clearDismissed: Boolean = false) {
         val appContext = context.applicationContext
         cancelAlarm(appContext)
+        cancelTransitionAlarm(appContext)
         if (clearDismissed) CourseIslandSettings.clearDismissed(appContext)
         if (CourseIslandService.isRunning) {
             CourseIslandService.stop(appContext)
@@ -622,14 +677,26 @@ object CourseIslandScheduler {
     }
 
     /**
-     * Schedules an AlarmManager wakeup with graceful degradation on Android 12+
+     * Schedules an AlarmManager wakeup for the next class window, degrading gracefully
      * when exact-alarm permission is unavailable (never throws SecurityException).
      */
     fun scheduleWakeAlarm(context: Context, wakeAtMillis: Long) {
+        scheduleAlarmWithRequestCode(context, wakeAtMillis, ALARM_REQUEST_CODE)
+    }
+
+    /**
+     * Schedules a Doze-proof backup wakeup for the active course's exact phase transition
+     * (class start or class end) so the island advances even if Handler.postDelayed freezes.
+     */
+    fun scheduleTransitionAlarm(context: Context, transitionAtMillis: Long) {
+        scheduleAlarmWithRequestCode(context, transitionAtMillis, TRANSITION_ALARM_REQUEST_CODE)
+    }
+
+    private fun scheduleAlarmWithRequestCode(context: Context, wakeAtMillis: Long, requestCode: Int) {
         val appContext = context.applicationContext
         val alarms = appContext.getSystemService(AlarmManager::class.java) ?: return
         val triggerAt = maxOf(wakeAtMillis, System.currentTimeMillis() + 1_000L)
-        val pendingIntent = alarmPendingIntent(appContext)
+        val pendingIntent = alarmPendingIntent(appContext, requestCode)
         val exactScheduled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (runCatching { alarms.canScheduleExactAlarms() }.getOrDefault(false)) {
                 runCatching { alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent) }.isSuccess
@@ -648,13 +715,19 @@ object CourseIslandScheduler {
     fun cancelAlarm(context: Context) {
         val appContext = context.applicationContext
         val alarms = appContext.getSystemService(AlarmManager::class.java) ?: return
-        runCatching { alarms.cancel(alarmPendingIntent(appContext)) }
+        runCatching { alarms.cancel(alarmPendingIntent(appContext, ALARM_REQUEST_CODE)) }
     }
 
-    private fun alarmPendingIntent(context: Context): PendingIntent {
+    fun cancelTransitionAlarm(context: Context) {
+        val appContext = context.applicationContext
+        val alarms = appContext.getSystemService(AlarmManager::class.java) ?: return
+        runCatching { alarms.cancel(alarmPendingIntent(appContext, TRANSITION_ALARM_REQUEST_CODE)) }
+    }
+
+    private fun alarmPendingIntent(context: Context, requestCode: Int): PendingIntent {
         val intent = Intent(context, CourseIslandAlarmReceiver::class.java).setAction(ACTION_WAKE)
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        return PendingIntent.getBroadcast(context, ALARM_REQUEST_CODE, intent, flags)
+        return PendingIntent.getBroadcast(context, requestCode, intent, flags)
     }
 }
 

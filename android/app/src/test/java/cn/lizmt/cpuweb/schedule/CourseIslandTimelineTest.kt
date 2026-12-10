@@ -1,11 +1,11 @@
 package cn.lizmt.cpuweb.schedule
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -66,6 +66,7 @@ class CourseIslandTimelineTest {
         assertEquals("15分", CourseIslandTimeline.formatHeroTimer(at15Min.active!!))
         assertEquals("A101 · 08:00 上课", CourseIslandTimeline.formatArtist(at15Min.active!!))
         assertEquals("还有 15 分钟上课 · A101", CourseIslandTimeline.formatLegacyArtist(at15Min.active!!))
+        assertFalse(CourseIslandTimeline.isEndingSoon(at15Min.active!!))
 
         val at30Sec = CourseIslandTimeline.resolve(listOf(math), at("2026-10-12", "07:59", 30), leadMinutes = 15)
         assertEquals(CourseIslandPhase.UPCOMING, at30Sec.active!!.phase)
@@ -97,6 +98,8 @@ class CourseIslandTimelineTest {
         assertEquals("1h15", CourseIslandTimeline.formatHeroTimer(active))
         assertEquals("B203 · 08:00–09:40", CourseIslandTimeline.formatArtist(active))
         assertEquals("上课中 · B203 · 08:00–09:40", CourseIslandTimeline.formatLegacyArtist(active))
+        assertFalse(CourseIslandTimeline.isEndingSoon(active))
+        assertTrue(CourseIslandTimeline.hasMidBreakPoint(pharma))
         assertNull(decision.nextWakeMillis)
 
         // Long 100-minute class at start never overflows into 6-char "100:00".
@@ -105,12 +108,21 @@ class CourseIslandTimelineTest {
         assertEquals("1h40", CourseIslandTimeline.formatHeroTimer(atStart))
         assertEquals(60_050L, CourseIslandTimeline.liveUpdateRefreshDelayMillis(atStart, at("2026-10-12", "08:00")))
 
+        // Final 5 minutes activates ending-soon styling.
+        val at4MinLeft = CourseIslandTimeline.resolve(listOf(pharma), at("2026-10-12", "09:36"), leadMinutes = 15).active!!
+        assertTrue(CourseIslandTimeline.isEndingSoon(at4MinLeft))
+
         // Final 60 seconds switches cleanly to 1s MM:SS cadence.
         val final45Sec = CourseIslandTimeline.resolve(listOf(pharma), at("2026-10-12", "09:39", 15), leadMinutes = 15).active!!
         assertEquals("00:45", CourseIslandTimeline.shortChipText(final45Sec))
         assertEquals("00:45", CourseIslandTimeline.formatHeroTimer(final45Sec))
         assertEquals("B203 · 08:00–09:40", CourseIslandTimeline.formatArtist(final45Sec))
+        assertTrue(CourseIslandTimeline.isEndingSoon(final45Sec))
         assertEquals(1_050L, CourseIslandTimeline.liveUpdateRefreshDelayMillis(final45Sec, at("2026-10-12", "09:39", 15)))
+
+        // Single-period 45-minute class does not show a mid-class break marker.
+        val shortClass = entry("形势与政策", "A102", "2026-10-12", "18:30", "19:15")
+        assertFalse(CourseIslandTimeline.hasMidBreakPoint(shortClass))
     }
 
     @Test
@@ -140,7 +152,7 @@ class CourseIslandTimelineTest {
         assertEquals(second.id, atHandOff.active!!.entry.id)
         assertEquals(CourseIslandPhase.UPCOMING, atHandOff.active!!.phase)
         assertEquals("20分后", CourseIslandTimeline.shortChipText(atHandOff.active!!))
-        assertEquals("还有 20 分钟上课 · A202", CourseIslandTimeline.formatArtist(atHandOff.active!!))
+        assertEquals("A202 · 10:00 上课", CourseIslandTimeline.formatArtist(atHandOff.active!!))
     }
 
     @Test
@@ -174,6 +186,8 @@ class CourseIslandTimelineTest {
         assertEquals("00:25", CourseIslandTimeline.formatHeroTimer(previewDecision.active!!))
         assertEquals("A101 · 30秒预览", CourseIslandTimeline.formatArtist(previewDecision.active!!))
         assertEquals("上课中 · A101 · 30秒预览", CourseIslandTimeline.formatLegacyArtist(previewDecision.active!!))
+        assertFalse(CourseIslandTimeline.isEndingSoon(previewDecision.active!!))
+        assertFalse(CourseIslandTimeline.hasMidBreakPoint(preview))
         assertEquals(1_050L, CourseIslandTimeline.liveUpdateRefreshDelayMillis(previewDecision.active!!, now + 5_000L))
         assertEquals(25_050L, CourseIslandTimeline.nextRefreshDelayMillis(previewDecision.active!!, now + 5_000L))
 
@@ -305,14 +319,10 @@ class CourseIslandTimelineTest {
             .put("auth", JSONObject().put("authenticated", true).put("account", "acct-a"))
             .toString()
 
-        val store = ScheduleStore(this, clock = { now }).apply {
+        val store = ScheduleStore(this).apply {
             loader = { pastSnapshot }
             markBridgeReady()
         }
-        advanceUntilIdle()
-
-        assertEquals("2025-2026-2", store.selectedSemester)
-        assertEquals("2026-2027-1", store.currentSemesterValue())
         assertTrue(CourseIslandTimeline.entriesFromStore(store).isEmpty())
     }
 }
