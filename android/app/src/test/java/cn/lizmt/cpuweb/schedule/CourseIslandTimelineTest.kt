@@ -1,5 +1,8 @@
 package cn.lizmt.cpuweb.schedule
 
+import cn.lizmt.cpuweb.schedule.agenda.AgendaItem
+import cn.lizmt.cpuweb.schedule.agenda.AgendaKind
+import cn.lizmt.cpuweb.schedule.agenda.AgendaRepeat
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
@@ -30,14 +33,20 @@ class CourseIslandTimelineTest {
         date: String,
         start: String,
         end: String,
+        kind: CourseIslandKind = CourseIslandKind.COURSE,
     ): CourseIslandEntry = CourseIslandEntry(
-        id = CourseIslandTimeline.entryId(date, start, end, name),
+        id = if (kind == CourseIslandKind.AGENDA) {
+            CourseIslandTimeline.agendaEntryId(name, date)
+        } else {
+            CourseIslandTimeline.entryId(date, start, end, name)
+        },
         courseName = name,
         location = room,
         startText = start,
         endText = end,
         startMillis = at(date, start),
         endMillis = at(date, end),
+        kind = kind,
     )
 
     @Test
@@ -82,7 +91,7 @@ class CourseIslandTimelineTest {
     }
 
     @Test
-    fun duringClassReturnsInClassProgressAndRemainingTime() {
+    fun duringClassReturnsInClassProgressAndRangeArtist() {
         val pharma = entry("药理学", "B203", "2026-10-12", "08:00", "09:40")
         val now = at("2026-10-12", "08:25")
 
@@ -93,7 +102,6 @@ class CourseIslandTimelineTest {
         assertEquals(25 * 60_000L, active.elapsedMillis)
         assertEquals(100 * 60_000L, active.entry.durationMillis)
         assertEquals(at("2026-10-12", "09:40"), active.nextTransitionMillis)
-        // 75 minutes remaining (>= 60m) uses compact h/m format and stays <= 7 chars.
         assertEquals("1h15m", CourseIslandTimeline.shortChipText(active))
         assertEquals("1h15", CourseIslandTimeline.formatHeroTimer(active))
         assertEquals("B203 · 08:00–09:40", CourseIslandTimeline.formatArtist(active))
@@ -143,11 +151,13 @@ class CourseIslandTimelineTest {
         val first = entry("药理学", "A101", "2026-10-12", "08:00", "09:40")
         val second = entry("有机化学", "A202", "2026-10-12", "10:00", "11:40")
 
+        // At 09:35 second class is already within its 30m lead window, but first class is still in progress.
         val duringFirst = CourseIslandTimeline.resolve(listOf(first, second), at("2026-10-12", "09:35"), leadMinutes = 30)
         assertEquals(first.id, duringFirst.active!!.entry.id)
         assertEquals(CourseIslandPhase.IN_CLASS, duringFirst.active!!.phase)
         assertEquals(at("2026-10-12", "09:40"), duringFirst.nextWakeMillis)
 
+        // At 09:40 first class ends and island immediately transitions to second class countdown.
         val atHandOff = CourseIslandTimeline.resolve(listOf(first, second), at("2026-10-12", "09:40"), leadMinutes = 30)
         assertEquals(second.id, atHandOff.active!!.entry.id)
         assertEquals(CourseIslandPhase.UPCOMING, atHandOff.active!!.phase)
@@ -161,10 +171,12 @@ class CourseIslandTimelineTest {
         val second = entry("有机化学", "A202", "2026-10-12", "10:00", "11:40")
         val dismissed = setOf(first.id)
 
+        // Still inside first class at 08:30 -> must NOT reopen first class; alarm armed for second class at 09:30.
         val afterDismiss = CourseIslandTimeline.resolve(listOf(first, second), at("2026-10-12", "08:30"), leadMinutes = 30, dismissedIds = dismissed)
         assertNull(afterDismiss.active)
         assertEquals(at("2026-10-12", "09:30"), afterDismiss.nextWakeMillis)
 
+        // At 09:30 second class enters its lead window and activates normally despite first being dismissed.
         val nextWindow = CourseIslandTimeline.resolve(listOf(first, second), at("2026-10-12", "09:30"), leadMinutes = 30, dismissedIds = dismissed)
         assertNotNull(nextWindow.active)
         assertEquals(second.id, nextWindow.active!!.entry.id)
@@ -194,6 +206,80 @@ class CourseIslandTimelineTest {
         val math = entry("高等数学", "A101", "2026-10-12", "08:00", "09:40")
         val upcomingAt14m35s = CourseIslandTimeline.resolve(listOf(math), at("2026-10-12", "07:45", 25), leadMinutes = 15).active!!
         assertEquals(35_050L, CourseIslandTimeline.nextRefreshDelayMillis(upcomingAt14m35s, at("2026-10-12", "07:45", 25)))
+    }
+
+    @Test
+    fun timedAgendaExpandsDefaultsTo45MinutesAndFiltersNonTimedOrDone() {
+        val items = listOf(
+            AgendaItem(
+                id = "a1",
+                kind = AgendaKind.Event,
+                title = "组会",
+                date = "2026-10-12",
+                start = "14:00",
+                end = "15:30",
+                location = "@药学楼",
+            ),
+            AgendaItem(
+                id = "a2",
+                kind = AgendaKind.Event,
+                title = "交实验报告",
+                date = "2026-10-12",
+                start = "16:00",
+                end = "",
+            ),
+            // All-day event, undated to-do, and completed event must be skipped.
+            AgendaItem(id = "allday", kind = AgendaKind.Event, title = "运动会", date = "2026-10-12", start = ""),
+            AgendaItem(id = "undated", kind = AgendaKind.Todo, title = "买实验服", date = "", start = ""),
+            AgendaItem(id = "done", kind = AgendaKind.Event, title = "已完成", date = "2026-10-12", start = "11:00", done = true),
+            // Repeating daily item with 2026-10-12 already ticked off.
+            AgendaItem(
+                id = "rep",
+                kind = AgendaKind.Event,
+                title = "晚间跑步",
+                date = "2026-10-12",
+                start = "19:00",
+                end = "19:40",
+                repeat = AgendaRepeat.Daily,
+                doneDates = listOf("2026-10-12"),
+            ),
+        )
+
+        val entries = CourseIslandTimeline.entriesFromAgenda(items, at("2026-10-12", "09:00"), daysAhead = 1)
+        assertEquals(3, entries.size)
+
+        val meeting = entries.first { it.id == "agenda|a1|2026-10-12" }
+        assertEquals(CourseIslandKind.AGENDA, meeting.kind)
+        assertEquals("药学楼", meeting.location)
+        assertEquals(at("2026-10-12", "15:30"), meeting.endMillis)
+        assertFalse(CourseIslandTimeline.hasMidBreakPoint(meeting))
+
+        val report = entries.first { it.id == "agenda|a2|2026-10-12" }
+        assertEquals("16:45", report.endText)
+        assertEquals(at("2026-10-12", "16:45"), report.endMillis)
+
+        // Daily repeat skipped today (doneDates) and included tomorrow.
+        assertTrue(entries.none { it.id == "agenda|rep|2026-10-12" })
+        assertTrue(entries.any { it.id == "agenda|rep|2026-10-13" })
+
+        val upcoming = CourseIslandTimeline.resolve(listOf(meeting), at("2026-10-12", "13:45"), leadMinutes = 15).active!!
+        assertEquals("药学楼 · 14:00 开始", CourseIslandTimeline.formatArtist(upcoming))
+        assertEquals("还有 15 分钟开始 · 药学楼", CourseIslandTimeline.formatLegacyArtist(upcoming))
+    }
+
+    @Test
+    fun courseTakesPriorityOverOverlappingAgendaThenHandsOffAtEnd() {
+        val course = entry("药理学", "A101", "2026-10-12", "08:00", "09:40", kind = CourseIslandKind.COURSE)
+        val agenda = entry("竞赛答辩", "报告厅", "2026-10-12", "08:00", "10:30", kind = CourseIslandKind.AGENDA)
+
+        val duringOverlap = CourseIslandTimeline.resolve(listOf(agenda, course), at("2026-10-12", "08:30"), leadMinutes = 15)
+        assertEquals(course.id, duringOverlap.active!!.entry.id)
+        assertEquals(at("2026-10-12", "09:40"), duringOverlap.nextWakeMillis)
+
+        val afterCourseEnds = CourseIslandTimeline.resolve(listOf(agenda, course), at("2026-10-12", "09:40"), leadMinutes = 15)
+        assertEquals(agenda.id, afterCourseEnds.active!!.entry.id)
+        assertEquals(CourseIslandPhase.IN_CLASS, afterCourseEnds.active!!.phase)
+        assertEquals("报告厅 · 08:00–10:30", CourseIslandTimeline.formatArtist(afterCourseEnds.active!!))
     }
 
     @Test
@@ -307,12 +393,7 @@ class CourseIslandTimelineTest {
                         JSONArray().put(
                             JSONObject()
                                 .put("week", 1)
-                                .put("monday", "2026-03-02")
-                                .put("sunday", "2026-03-08")
-                                .put(
-                                    "days",
-                                    JSONArray(listOf("2026-03-02", "2026-03-03", "2026-03-04", "2026-03-05", "2026-03-06", "2026-03-07", "2026-03-08")),
-                                ),
+                                .put("days", JSONArray(listOf("2026-03-02", "2026-03-03", "2026-03-04", "2026-03-05", "2026-03-06", "2026-03-07", "2026-03-08"))),
                         ),
                     ),
             )

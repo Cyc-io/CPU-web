@@ -17,13 +17,20 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import cn.lizmt.cpuweb.schedule.agenda.AgendaItem
 import org.json.JSONObject
+import java.time.Instant
 import java.util.Calendar
 import java.util.GregorianCalendar
 import java.util.Locale
 import java.util.TimeZone
 
-/** One dated class occurrence normalized for the live course capsule. */
+enum class CourseIslandKind {
+    COURSE,
+    AGENDA,
+}
+
+/** One dated class or timed agenda occurrence normalized for the island capsule. */
 data class CourseIslandEntry(
     val id: String,
     val courseName: String,
@@ -33,6 +40,7 @@ data class CourseIslandEntry(
     val startMillis: Long,
     val endMillis: Long,
     val isPreview: Boolean = false,
+    val kind: CourseIslandKind = CourseIslandKind.COURSE,
 ) {
     val durationMillis: Long get() = (endMillis - startMillis).coerceAtLeast(1_000L)
 }
@@ -58,7 +66,7 @@ data class CourseIslandDecision(
 
 /**
  * Pure Kotlin timeline calculator for 上课实况 so every state transition
- * (课前 / 上课中 / 已下课 / 手动关闭防重拉) can be verified in fast unit tests.
+ * (课前 / 上课中 / 已下课 / 日程 / 手动关闭防重拉) can be verified in fast unit tests.
  */
 object CourseIslandTimeline {
     val BEIJING_ZONE: TimeZone = TimeZone.getTimeZone("Asia/Shanghai")
@@ -68,12 +76,16 @@ object CourseIslandTimeline {
     const val PREVIEW_DURATION_MS = 30_000L
     const val ENDING_SOON_THRESHOLD_MS = 5 * 60_000L
     const val MID_BREAK_MIN_DURATION_MS = 80 * 60_000L
+    const val DEFAULT_AGENDA_DURATION_MS = 45 * 60_000L
 
     fun normalizeLeadMinutes(minutes: Int): Int =
         if (minutes in LEAD_OPTIONS) minutes else DEFAULT_LEAD_MINUTES
 
     fun entryId(date: String, startText: String, endText: String, courseName: String): String =
         "$date|$startText-$endText|${courseName.trim()}"
+
+    fun agendaEntryId(itemId: String, date: String): String =
+        "agenda|$itemId|$date"
 
     /** Evaluates a single entry's phase at [nowMillis], or null if before its lead window / invalid. */
     fun phaseOf(entry: CourseIslandEntry, nowMillis: Long, leadMinutes: Int): CourseIslandPhase? {
@@ -85,8 +97,10 @@ object CourseIslandTimeline {
     }
 
     /**
-     * Picks the single course that should occupy the capsule at [nowMillis] and
-     * computes the next AlarmManager wake timestamp for future courses.
+     * Picks the single course or timed agenda that should occupy the island at [nowMillis]
+     * and computes the next AlarmManager wake timestamp for future windows.
+     * In-progress items win over upcoming ones; when a course and an agenda overlap,
+     * the course takes priority and hands off to the agenda once class ends.
      */
     fun resolve(
         entries: List<CourseIslandEntry>,
@@ -97,9 +111,25 @@ object CourseIslandTimeline {
         val leadMs = leadMinutes.coerceAtLeast(1) * 60_000L
         val eligible = entries
             .filter { it.endMillis > it.startMillis && it.endMillis > nowMillis && it.id !in dismissedIds }
-            .sortedWith(compareBy<CourseIslandEntry>({ it.startMillis }, { it.endMillis }, { it.courseName }))
+            .sortedWith(
+                compareBy<CourseIslandEntry>(
+                    { it.startMillis },
+                    { if (it.kind == CourseIslandKind.COURSE) 0 else 1 },
+                    { it.endMillis },
+                    { it.courseName },
+                ),
+            )
 
-        val inClass = eligible.firstOrNull { it.startMillis <= nowMillis && nowMillis < it.endMillis }
+        val inClass = eligible
+            .filter { it.startMillis <= nowMillis && nowMillis < it.endMillis }
+            .minWithOrNull(
+                compareBy<CourseIslandEntry>(
+                    { if (it.kind == CourseIslandKind.COURSE) 0 else 1 },
+                    { it.startMillis },
+                    { it.endMillis },
+                    { it.courseName },
+                ),
+            )
         val upcoming = if (inClass == null) {
             eligible.firstOrNull { nowMillis < it.startMillis && it.startMillis - nowMillis <= leadMs }
         } else {
@@ -169,7 +199,7 @@ object CourseIslandTimeline {
         active.phase != CourseIslandPhase.ENDED &&
             (active.entry.isPreview || remainingMillisOf(active) <= 60_000L)
 
-    /** True during the final 5 minutes of a real class so the UI can shift to an "almost done" mint tone. */
+    /** True during the final 5 minutes of a real class or agenda so the UI can shift to an "almost done" tone. */
     fun isEndingSoon(active: CourseIslandActive): Boolean =
         active.phase == CourseIslandPhase.IN_CLASS &&
             !active.entry.isPreview &&
@@ -177,7 +207,9 @@ object CourseIslandTimeline {
 
     /** True for double-period classes (>= 80 min) where a midpoint marker hints at the mid-class break. */
     fun hasMidBreakPoint(entry: CourseIslandEntry): Boolean =
-        !entry.isPreview && entry.durationMillis >= MID_BREAK_MIN_DURATION_MS
+        entry.kind == CourseIslandKind.COURSE &&
+            !entry.isPreview &&
+            entry.durationMillis >= MID_BREAK_MIN_DURATION_MS
 
     /**
      * Refresh cadence for Android 16 Live Updates ProgressStyle:
@@ -220,7 +252,9 @@ object CourseIslandTimeline {
 
     /** Short critical text (<= 7 chars) for Android 16 status-bar chips and HyperOS bigIslandArea. */
     fun shortChipText(active: CourseIslandActive): String {
-        if (active.phase == CourseIslandPhase.ENDED) return "已下课"
+        if (active.phase == CourseIslandPhase.ENDED) {
+            return if (active.entry.kind == CourseIslandKind.AGENDA) "已结束" else "已下课"
+        }
         val remaining = remainingMillisOf(active)
         if (usesSecondPrecision(active)) {
             val totalSeconds = ((remaining + 999L) / 1_000L).coerceAtLeast(0L)
@@ -238,12 +272,12 @@ object CourseIslandTimeline {
                 else if (remMinutes % 60L == 0L) "剩${remMinutes / 60L}小时"
                 else "${remMinutes / 60L}h${remMinutes % 60L}m"
             }
-            CourseIslandPhase.ENDED -> "已下课"
+            CourseIslandPhase.ENDED -> if (active.entry.kind == CourseIslandKind.AGENDA) "已结束" else "已下课"
         }
         return if (raw.length <= 7) raw else raw.take(7)
     }
 
-    /** Truncates long course names so OEM status-bar capsules stay readable. */
+    /** Truncates long course or agenda titles so OEM status-bar capsules stay readable. */
     fun truncateTitle(raw: String, maxChars: Int = MAX_TITLE_LENGTH): String {
         val cleaned = raw.trim().replace(Regex("\\s+"), " ")
         if (cleaned.isEmpty()) return "课程"
@@ -261,15 +295,19 @@ object CourseIslandTimeline {
             return if (room.isNotEmpty()) "$room · 30秒预览" else "30秒预览"
         }
         val range = "${active.entry.startText}–${active.entry.endText}"
+        val isAgenda = active.entry.kind == CourseIslandKind.AGENDA
         return when (active.phase) {
             CourseIslandPhase.UPCOMING -> {
-                if (room.isNotEmpty()) "$room · ${active.entry.startText} 上课" else "$range 上课"
+                val startWord = if (isAgenda) "开始" else "上课"
+                if (room.isNotEmpty()) "$room · ${active.entry.startText} $startWord" else "$range $startWord"
             }
             CourseIslandPhase.IN_CLASS -> {
-                if (room.isNotEmpty()) "$room · $range" else "上课中 · $range"
+                val activeWord = if (isAgenda) "进行中" else "上课中"
+                if (room.isNotEmpty()) "$room · $range" else "$activeWord · $range"
             }
             CourseIslandPhase.ENDED -> {
-                if (room.isNotEmpty()) "已下课 · $room" else "已下课"
+                val endedWord = if (isAgenda) "已结束" else "已下课"
+                if (room.isNotEmpty()) "$endedWord · $room" else endedWord
             }
         }
     }
@@ -283,23 +321,27 @@ object CourseIslandTimeline {
         if (active.entry.isPreview) {
             return if (room.isNotEmpty()) "上课中 · $room · 30秒预览" else "上课中 · 30秒预览"
         }
+        val isAgenda = active.entry.kind == CourseIslandKind.AGENDA
         return when (active.phase) {
             CourseIslandPhase.UPCOMING -> {
                 val remaining = remainingMillisOf(active)
+                val startWord = if (isAgenda) "开始" else "上课"
                 val leadText = if (remaining <= 60_000L) {
-                    "即将上课"
+                    "即将$startWord"
                 } else {
                     val minutes = ((remaining + 59_999L) / 60_000L).coerceAtLeast(1L)
-                    "还有 ${minutes} 分钟上课"
+                    "还有 ${minutes} 分钟$startWord"
                 }
                 if (room.isNotEmpty()) "$leadText · $room" else "$leadText · ${active.entry.startText}"
             }
             CourseIslandPhase.IN_CLASS -> {
+                val activeWord = if (isAgenda) "进行中" else "上课中"
                 val range = "${active.entry.startText}–${active.entry.endText}"
-                if (room.isNotEmpty()) "上课中 · $room · $range" else "上课中 · $range"
+                if (room.isNotEmpty()) "$activeWord · $room · $range" else "$activeWord · $range"
             }
             CourseIslandPhase.ENDED -> {
-                if (room.isNotEmpty()) "已下课 · $room" else "已下课"
+                val endedWord = if (isAgenda) "已结束" else "已下课"
+                if (room.isNotEmpty()) "$endedWord · $room" else endedWord
             }
         }
     }
@@ -308,13 +350,14 @@ object CourseIslandTimeline {
         val endMillis = nowMillis + PREVIEW_DURATION_MS
         return CourseIslandEntry(
             id = "preview|$nowMillis",
-            courseName = "药理学",
+            courseName = "药理学（预览）",
             location = "A101",
             startText = formatClock(nowMillis, zone),
             endText = formatClock(endMillis, zone),
             startMillis = nowMillis,
             endMillis = endMillis,
             isPreview = true,
+            kind = CourseIslandKind.COURSE,
         )
     }
 
@@ -351,7 +394,51 @@ object CourseIslandTimeline {
             endText = meeting.end,
             startMillis = startMs,
             endMillis = endMs,
+            kind = CourseIslandKind.COURSE,
         )
+    }
+
+    /**
+     * Expands timed, non-completed personal agenda items (including repeating ones)
+     * over the upcoming [daysAhead] days into island timeline entries.
+     * All-day events and undated to-dos are excluded so they never hog the status bar.
+     */
+    fun entriesFromAgenda(
+        items: List<AgendaItem>,
+        nowMillis: Long,
+        daysAhead: Int = 7,
+        zone: TimeZone = BEIJING_ZONE,
+    ): List<CourseIslandEntry> {
+        if (items.isEmpty()) return emptyList()
+        val today = Instant.ofEpochMilli(nowMillis).atZone(zone.toZoneId()).toLocalDate()
+        val entries = mutableListOf<CourseIslandEntry>()
+        val seen = mutableSetOf<String>()
+        for (offset in 0L..daysAhead.coerceAtLeast(0).toLong()) {
+            val day = today.plusDays(offset)
+            val dateStr = day.toString()
+            for (item in items) {
+                if (!item.dated || !item.timed) continue
+                if (!item.occursOn(day) || item.isDoneOn(dateStr)) continue
+                val startMs = dateTimeMillis(dateStr, item.start, zone) ?: continue
+                val parsedEndMs = item.end.takeIf { it.isNotEmpty() }?.let { dateTimeMillis(dateStr, it, zone) }
+                val hasValidEnd = parsedEndMs != null && parsedEndMs > startMs
+                val endMs = if (hasValidEnd) parsedEndMs!! else startMs + DEFAULT_AGENDA_DURATION_MS
+                val endText = if (hasValidEnd) item.end else formatClock(endMs, zone)
+                val id = agendaEntryId(item.id.ifEmpty { "${item.title}|${item.start}" }, dateStr)
+                if (!seen.add(id)) continue
+                entries += CourseIslandEntry(
+                    id = id,
+                    courseName = item.title.trim().ifEmpty { "日程" },
+                    location = ScheduleStyleTime.location(item.location).orEmpty(),
+                    startText = item.start,
+                    endText = endText,
+                    startMillis = startMs,
+                    endMillis = endMs,
+                    kind = CourseIslandKind.AGENDA,
+                )
+            }
+        }
+        return entries
     }
 
     /** Builds dated entries from the in-memory [ScheduleStore] (reusing [ScheduleMeetings] & [OccurrenceRules]). */
@@ -409,6 +496,7 @@ object CourseIslandTimeline {
                     endText = endText,
                     startMillis = startMs,
                     endMillis = endMs,
+                    kind = CourseIslandKind.COURSE,
                 )
             }
         }
@@ -426,7 +514,7 @@ object CourseIslandTimeline {
     }
 }
 
-/** Device-local preferences for 上课实况 (default OFF) and dismissed-course suppression. */
+/** Device-local preferences for 上课实况 (default OFF), agenda inclusion, and dismissed-course suppression. */
 class CourseIslandSettings(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -440,21 +528,30 @@ class CourseIslandSettings(context: Context) {
     )
         private set
 
-    fun setEnabled(on: Boolean) {
+    var includeAgenda by mutableStateOf(prefs.getBoolean(KEY_INCLUDE_AGENDA, true))
+        private set
+
+    fun updateEnabled(on: Boolean) {
         enabled = on
         prefs.edit().putBoolean(KEY_ENABLED, on).apply()
     }
 
-    fun setLeadMinutes(minutes: Int) {
+    fun updateLeadMinutes(minutes: Int) {
         val normalized = CourseIslandTimeline.normalizeLeadMinutes(minutes)
         leadMinutes = normalized
         prefs.edit().putInt(KEY_LEAD_MINUTES, normalized).apply()
+    }
+
+    fun updateIncludeAgenda(on: Boolean) {
+        includeAgenda = on
+        prefs.edit().putBoolean(KEY_INCLUDE_AGENDA, on).apply()
     }
 
     companion object {
         private const val PREFS_NAME = "course_island"
         private const val KEY_ENABLED = "enabled"
         private const val KEY_LEAD_MINUTES = "lead_minutes"
+        private const val KEY_INCLUDE_AGENDA = "include_agenda"
         private const val KEY_DISMISSED = "dismissed_courses"
 
         fun isEnabled(context: Context): Boolean =
@@ -466,7 +563,11 @@ class CourseIslandSettings(context: Context) {
                 .getInt(KEY_LEAD_MINUTES, CourseIslandTimeline.DEFAULT_LEAD_MINUTES),
         )
 
-        /** Returns currently suppressed course IDs, automatically pruning classes that have already ended. */
+        fun isIncludeAgenda(context: Context): Boolean =
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_INCLUDE_AGENDA, true)
+
+        /** Returns currently suppressed course/agenda IDs, automatically pruning items that have already ended. */
         fun activeDismissedIds(context: Context, nowMillis: Long = System.currentTimeMillis()): Set<String> {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val raw = prefs.getString(KEY_DISMISSED, null) ?: return emptySet()
@@ -519,8 +620,8 @@ class CourseIslandSettings(context: Context) {
 }
 
 /**
- * Coordinates foreground syncs (resume, timetable refresh, settings change)
- * and AlarmManager wakeups for upcoming class windows and phase transitions.
+ * Coordinates foreground syncs (resume, timetable/agenda refresh, settings change)
+ * and AlarmManager wakeups for upcoming class/agenda windows and phase transitions.
  */
 object CourseIslandScheduler {
     const val ACTION_WAKE = "cn.lizmt.cpuweb.schedule.COURSE_ISLAND_WAKE"
@@ -594,7 +695,7 @@ object CourseIslandScheduler {
         runCatching { context.startActivity(fallback) }
     }
 
-    /** Evaluates current schedule state, updates/stops the service, and arms the next alarm. */
+    /** Evaluates current schedule & agenda state, updates/stops the service, and arms the next alarm. */
     fun sync(
         context: Context,
         store: ScheduleStore? = null,
@@ -617,7 +718,7 @@ object CourseIslandScheduler {
             }
             return
         }
-        val entries = loadEntries(appContext, store)
+        val entries = loadEntries(appContext, store, nowMillis)
         val dismissed = CourseIslandSettings.activeDismissedIds(appContext, nowMillis)
         val leadMinutes = CourseIslandSettings.leadMinutes(appContext)
         val decision = CourseIslandTimeline.resolve(entries, nowMillis, leadMinutes, dismissed)
@@ -639,7 +740,7 @@ object CourseIslandScheduler {
         }
     }
 
-    /** Launches a 30-second simulated in-class capsule for immediate on-device verification. */
+    /** Launches a 30-second simulated in-class island for immediate on-device verification. */
     fun startPreview(context: Context) {
         val appContext = context.applicationContext
         if (!hasNotificationPermission(appContext)) return
@@ -656,28 +757,40 @@ object CourseIslandScheduler {
         }
     }
 
-    /** Computes and schedules the next wakeup from persisted local schedule data. */
+    /** Computes and schedules the next wakeup from persisted local schedule & agenda data. */
     fun scheduleNextAlarmFromLocal(context: Context, nowMillis: Long = System.currentTimeMillis()) {
         val appContext = context.applicationContext
         if (!CourseIslandSettings.isEnabled(appContext) || !hasNotificationPermission(appContext)) {
             cancelAlarm(appContext)
             return
         }
-        val entries = CourseIslandTimeline.entriesFromLocalRecord(ScheduleWidgetLocalDays.read(appContext))
+        val entries = loadEntries(appContext, store = null, nowMillis = nowMillis)
         val dismissed = CourseIslandSettings.activeDismissedIds(appContext, nowMillis)
         val decision = CourseIslandTimeline.resolve(entries, nowMillis, CourseIslandSettings.leadMinutes(appContext), dismissed)
         val wakeAt = decision.nextWakeMillis
         if (wakeAt != null) scheduleWakeAlarm(appContext, wakeAt) else cancelAlarm(appContext)
     }
 
-    fun loadEntries(context: Context, store: ScheduleStore? = null): List<CourseIslandEntry> {
+    fun loadEntries(
+        context: Context,
+        store: ScheduleStore? = null,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): List<CourseIslandEntry> {
+        val appContext = context.applicationContext
         val fromStore = store?.let { CourseIslandTimeline.entriesFromStore(it) }.orEmpty()
-        if (fromStore.isNotEmpty()) return fromStore
-        return CourseIslandTimeline.entriesFromLocalRecord(ScheduleWidgetLocalDays.read(context.applicationContext))
+        val courseEntries = if (fromStore.isNotEmpty()) {
+            fromStore
+        } else {
+            CourseIslandTimeline.entriesFromLocalRecord(ScheduleWidgetLocalDays.read(appContext))
+        }
+        if (!CourseIslandSettings.isIncludeAgenda(appContext)) return courseEntries
+        val agendaItems = runCatching { AgendaRemote.readCache(appContext).second }.getOrDefault(emptyList())
+        if (agendaItems.isEmpty()) return courseEntries
+        return courseEntries + CourseIslandTimeline.entriesFromAgenda(agendaItems, nowMillis)
     }
 
     /**
-     * Schedules an AlarmManager wakeup for the next class window, degrading gracefully
+     * Schedules an AlarmManager wakeup for the next class/agenda window, degrading gracefully
      * when exact-alarm permission is unavailable (never throws SecurityException).
      */
     fun scheduleWakeAlarm(context: Context, wakeAtMillis: Long) {
@@ -685,8 +798,8 @@ object CourseIslandScheduler {
     }
 
     /**
-     * Schedules a Doze-proof backup wakeup for the active course's exact phase transition
-     * (class start or class end) so the island advances even if Handler.postDelayed freezes.
+     * Schedules a Doze-proof backup wakeup for the active item's exact phase transition
+     * (start or end) so the island advances even if Handler.postDelayed freezes.
      */
     fun scheduleTransitionAlarm(context: Context, transitionAtMillis: Long) {
         scheduleAlarmWithRequestCode(context, transitionAtMillis, TRANSITION_ALARM_REQUEST_CODE)

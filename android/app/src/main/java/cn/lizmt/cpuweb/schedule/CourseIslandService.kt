@@ -43,12 +43,13 @@ import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Foreground service presenting the active or upcoming class:
+ * Foreground service presenting the active or upcoming class or timed agenda:
  * - On Android 16 (API 36+): uses native Live Updates (ProgressStyle +
  *   shortCriticalText + requestPromotedOngoing) with phase-aware colors &
  *   icons (amber hourglass pre-class, teal open book in-class, emerald mint
- *   in the final 5 minutes), a mid-class break marker for double-period
- *   classes, and a pill-framed right-aligned transparent countdown.
+ *   in the final 5 minutes, indigo calendar for personal agenda), a mid-class
+ *   break marker for double-period classes, and a pill-framed right-aligned
+ *   transparent countdown.
  * - Survives Doze / screen-off via backup transition alarms, screen-on
  *   refresh receiver, and START_STICKY local-schedule self-recovery.
  * - On Android 15 and below: falls back to MediaStyle with the static rounded
@@ -201,7 +202,7 @@ class CourseIslandService : Service() {
             return false
         }
         val now = System.currentTimeMillis()
-        val entries = CourseIslandScheduler.loadEntries(this)
+        val entries = CourseIslandScheduler.loadEntries(this, nowMillis = now)
         val dismissed = CourseIslandSettings.activeDismissedIds(this, now)
         val decision = CourseIslandTimeline.resolve(
             entries,
@@ -226,8 +227,8 @@ class CourseIslandService : Service() {
 
     /**
      * Rotates the notification ID (and rebuilds MediaSession on legacy ROMs)
-     * whenever a fresh preview or course starts, so OEM islands do not keep
-     * the capsule permanently hidden after a prior dismiss.
+     * whenever a fresh preview or course/agenda starts, so OEM islands do not
+     * keep the capsule permanently hidden after a prior dismiss.
      */
     private fun prepareFreshPresentation() {
         val previousId = activeNotificationId
@@ -312,7 +313,7 @@ class CourseIslandService : Service() {
             return
         }
         val previousId = currentEntry?.id
-        val entries = CourseIslandScheduler.loadEntries(this)
+        val entries = CourseIslandScheduler.loadEntries(this, nowMillis = nowMillis)
         val dismissed = CourseIslandSettings.activeDismissedIds(this, nowMillis)
         val decision = CourseIslandTimeline.resolve(
             entries,
@@ -381,7 +382,7 @@ class CourseIslandService : Service() {
         postForegroundNotification(active)
 
         if (!entry.isPreview) {
-            // Arm a Doze-proof backup wakeup for the exact phase boundary (class start or end).
+            // Arm a Doze-proof backup wakeup for the exact phase boundary (start or end).
             CourseIslandScheduler.scheduleTransitionAlarm(this, active.nextTransitionMillis)
         }
 
@@ -451,9 +452,20 @@ class CourseIslandService : Service() {
         (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
     private fun paletteFor(active: CourseIslandActive): IslandPalette = when {
+        active.entry.kind == CourseIslandKind.AGENDA -> PALETTE_AGENDA
         active.phase == CourseIslandPhase.UPCOMING -> PALETTE_UPCOMING
         CourseIslandTimeline.isEndingSoon(active) -> PALETTE_ENDING_SOON
         else -> PALETTE_IN_CLASS
+    }
+
+    private fun statusLabelFor(active: CourseIslandActive): String {
+        val isAgenda = active.entry.kind == CourseIslandKind.AGENDA
+        return when {
+            active.phase == CourseIslandPhase.UPCOMING -> if (isAgenda) "距开始" else "距上课"
+            active.phase == CourseIslandPhase.ENDED -> if (isAgenda) "已结束" else "已下课"
+            CourseIslandTimeline.isEndingSoon(active) -> if (isAgenda) "即将结束" else "即将下课"
+            else -> if (isAgenda) "距结束" else "距下课"
+        }
     }
 
     private fun styleLiveText(raw: String, lightModeColor: Int, bold: Boolean): CharSequence {
@@ -471,14 +483,15 @@ class CourseIslandService : Service() {
         }
     }
 
-    private fun smallIconResFor(phase: CourseIslandPhase): Int = when (phase) {
-        CourseIslandPhase.UPCOMING -> R.drawable.ic_island_upcoming
-        CourseIslandPhase.IN_CLASS, CourseIslandPhase.ENDED -> R.drawable.ic_island_course
+    private fun smallIconResFor(active: CourseIslandActive): Int = when {
+        active.entry.kind == CourseIslandKind.AGENDA -> R.drawable.ic_island_agenda
+        active.phase == CourseIslandPhase.UPCOMING -> R.drawable.ic_island_upcoming
+        else -> R.drawable.ic_island_course
     }
 
     /**
      * Draws a refined, transparent right-aligned countdown:
-     * - Top: phase-colored translucent rounded pill ("距上课" / "距下课" / "即将下课")
+     * - Top: phase-colored translucent rounded pill ("距上课" / "距下课" / "即将下课" / "距开始" / "距结束")
      * - Bottom: crisp tabular bold timer optically aligned to the pill's right edge
      */
     private fun buildRightCountdownBitmap(active: CourseIslandActive, palette: IslandPalette): Bitmap {
@@ -491,12 +504,7 @@ class CourseIslandService : Service() {
         val timerColor = if (night) palette.timerDark else palette.timerLight
         val pillBgColor = if (night) palette.pillBgDark else palette.pillBgLight
 
-        val statusLabel = when {
-            active.phase == CourseIslandPhase.UPCOMING -> "距上课"
-            active.phase == CourseIslandPhase.ENDED -> "已下课"
-            CourseIslandTimeline.isEndingSoon(active) -> "即将下课"
-            else -> "距下课"
-        }
+        val statusLabel = statusLabelFor(active)
         val timerText = CourseIslandTimeline.formatHeroTimer(active)
 
         val rightX = size - 6f
@@ -593,12 +601,7 @@ class CourseIslandService : Service() {
         val appIcon = roundedLauncherIcon ?: getOrCreateRoundedLauncherBitmap()?.let {
             Icon.createWithBitmap(it).also { icon -> roundedLauncherIcon = icon }
         } ?: return
-        val statusLabel = when {
-            active.phase == CourseIslandPhase.UPCOMING -> "距上课"
-            active.phase == CourseIslandPhase.ENDED -> "已下课"
-            CourseIslandTimeline.isEndingSoon(active) -> "即将下课"
-            else -> "距下课"
-        }
+        val statusLabel = statusLabelFor(active)
 
         val picKey = "miui.focus.pic_app"
         val picsBundle = Bundle().apply {
@@ -727,7 +730,7 @@ class CourseIslandService : Service() {
         attachXiaomiFocusExtras(extras, active, palette, rawTitle, rawSubtitle, chipText, progressPercent)
 
         return Notification.Builder(this, LIVE_CHANNEL_ID)
-            .setSmallIcon(smallIconResFor(active.phase))
+            .setSmallIcon(smallIconResFor(active))
             .setLargeIcon(countdownBitmap)
             .setColor(palette.iconBg)
             .setContentTitle(styledTitle)
@@ -780,7 +783,7 @@ class CourseIslandService : Service() {
             .setMediaSession(session.sessionToken)
 
         return NotificationCompat.Builder(this, LEGACY_CHANNEL_ID)
-            .setSmallIcon(smallIconResFor(active.phase))
+            .setSmallIcon(smallIconResFor(active))
             .apply { if (appBitmap != null) setLargeIcon(appBitmap) }
             .setColor(palette.iconBg)
             .setContentTitle(title)
@@ -882,7 +885,7 @@ class CourseIslandService : Service() {
             "上课实况",
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = "在状态栏和锁屏实时展示课前倒计时与下课剩余时间"
+            description = "在状态栏和锁屏实时展示课前倒计时、下课剩余时间与个人日程"
             setSound(null, null)
             enableVibration(false)
             enableLights(false)
@@ -896,7 +899,7 @@ class CourseIslandService : Service() {
             "上课实况（兼容模式）",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Android 15 及以下展示上课进度"
+            description = "Android 15 及以下展示上课与日程进度"
             setSound(null, null)
             enableVibration(false)
             enableLights(false)
@@ -912,6 +915,9 @@ class CourseIslandService : Service() {
         val startMillis = intent.getLongExtra(EXTRA_START_MS, 0L)
         val endMillis = intent.getLongExtra(EXTRA_END_MS, 0L)
         if (startMillis <= 0L || endMillis <= startMillis) return null
+        val kind = runCatching {
+            intent.getStringExtra(EXTRA_KIND)?.let(CourseIslandKind::valueOf)
+        }.getOrNull() ?: CourseIslandKind.COURSE
         return CourseIslandEntry(
             id = id,
             courseName = name,
@@ -921,6 +927,7 @@ class CourseIslandService : Service() {
             startMillis = startMillis,
             endMillis = endMillis,
             isPreview = intent.getBooleanExtra(EXTRA_IS_PREVIEW, false),
+            kind = kind,
         )
     }
 
@@ -977,6 +984,23 @@ class CourseIslandService : Service() {
             extraTitleDarkHex = "#34D399",
         )
 
+        private val PALETTE_AGENDA = IslandPalette(
+            progressAccent = Color.parseColor("#6366F1"),
+            progressAccentHex = "#6366F1",
+            progressEndHex = "#4F46E5",
+            iconBg = Color.parseColor("#4338CA"),
+            titleLight = Color.parseColor("#4F46E5"),
+            subtitleLight = Color.parseColor("#6366F1"),
+            labelLight = Color.parseColor("#4338CA"),
+            timerLight = Color.parseColor("#4F46E5"),
+            labelDark = Color.parseColor("#C7D2FE"),
+            timerDark = Color.parseColor("#818CF8"),
+            pillBgLight = Color.argb(30, 99, 102, 241),
+            pillBgDark = Color.argb(46, 129, 140, 248),
+            extraTitleLightHex = "#4F46E5",
+            extraTitleDarkHex = "#818CF8",
+        )
+
         private const val LIVE_CHANNEL_ID = "course_island_live_v1"
         private const val LEGACY_CHANNEL_ID = "course_island_media"
         private const val MEDIA_SESSION_TAG = "CourseIslandSession"
@@ -1003,6 +1027,7 @@ class CourseIslandService : Service() {
         private const val EXTRA_START_MS = "start_ms"
         private const val EXTRA_END_MS = "end_ms"
         private const val EXTRA_IS_PREVIEW = "is_preview"
+        private const val EXTRA_KIND = "kind"
 
         @Volatile
         var isRunning: Boolean = false
@@ -1023,6 +1048,7 @@ class CourseIslandService : Service() {
                 putExtra(EXTRA_START_MS, entry.startMillis)
                 putExtra(EXTRA_END_MS, entry.endMillis)
                 putExtra(EXTRA_IS_PREVIEW, entry.isPreview)
+                putExtra(EXTRA_KIND, entry.kind.name)
             }
             runCatching { ContextCompat.startForegroundService(context, intent) }
         }
