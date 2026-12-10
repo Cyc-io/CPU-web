@@ -38,6 +38,8 @@ class ShellCoordinator(
     private var accountKey = ""
     private var pendingGate: Job? = null
     private var scheduleJob: Job? = null
+    /** True when the visible timetable came from the disk archive and still needs a quiet revalidation. */
+    private var needsArchiveRevalidation = false
 
     val hasAuthenticatedSession: Boolean get() = accountKey.isNotEmpty()
 
@@ -56,7 +58,7 @@ class ShellCoordinator(
         schedule.loader = { request -> web.loadSchedule(request) }
         schedule.prioritizer = { semester, week -> web.prioritizeSchedule(semester, week) }
         schedule.priorityLoader = { semester -> web.loadSchedulePriorities(semester) }
-        schedule.restoreArchive()
+        needsArchiveRevalidation = schedule.restoreArchive()
         web.start()
         scope.launch { resolveInitialAuth() }
     }
@@ -144,7 +146,10 @@ class ShellCoordinator(
         pendingGate = null
         val accountChanged = accountKey != normalized
         accountKey = normalized
-        if (schedule.handleAuthChanged(normalized)) onAccountChanged?.invoke(normalized)
+        if (schedule.handleAuthChanged(normalized)) {
+            needsArchiveRevalidation = false
+            onAccountChanged?.invoke(normalized)
+        }
         // Only a login that follows the gate moves the shell to the home tab.
         applyAuthenticated(navigateToHome = requiresLogin)
         if (accountChanged && selectedTab == ShellTab.Schedule) requestScheduleLoad(force = false)
@@ -273,6 +278,7 @@ class ShellCoordinator(
     }
 
     private fun clearAccount() {
+        needsArchiveRevalidation = false
         if (accountKey.isNotEmpty() || schedule.accountScope.isNotEmpty()) {
             schedule.handleAuthChanged("")
             onAccountChanged?.invoke("")
@@ -308,16 +314,41 @@ class ShellCoordinator(
             }
             // Login can update account and JWXT state in consecutive messages.
             delay(100)
-            if (schedule.result != null && !force) {
+            if (!shouldRestoreAcademicSessionBeforeLoad(
+                    force = force,
+                    hasVisibleResult = schedule.result != null,
+                    authorizationExpired = schedule.authorizationExpired,
+                    archivePendingRevalidation = needsArchiveRevalidation,
+                )
+            ) {
                 schedule.load(false)
                 return@launch
             }
             web.restoreAcademicSession()
+            needsArchiveRevalidation = false
             schedule.load(force)
         }
     }
 
     companion object {
         const val LOGIN_GATE_PATH = "/login?redirect=/home"
+
+        /**
+         * Whether [requestScheduleLoad] must restore the JWXT academic session
+         * before asking the schedule bridge for data.
+         *
+         * Cold-starting from a disk archive paints a stale timetable immediately
+         * (`hasVisibleResult == true`), and a prior authorization failure leaves
+         * the old timetable on screen with `authorizationExpired == true`. Both
+         * cases still need `restoreAcademicSession()` before the quiet refresh
+         * runs, otherwise the refresh races an expired school session and flashes
+         * the "请先完成教务授权" banner.
+         */
+        internal fun shouldRestoreAcademicSessionBeforeLoad(
+            force: Boolean,
+            hasVisibleResult: Boolean,
+            authorizationExpired: Boolean,
+            archivePendingRevalidation: Boolean,
+        ): Boolean = force || !hasVisibleResult || authorizationExpired || archivePendingRevalidation
     }
 }
